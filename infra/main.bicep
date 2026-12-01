@@ -7,7 +7,8 @@
   Provisions:
   - Resource group
   - Storage (account + blob container + queues)
-  - Cognitive Services (Document Intelligence + Azure OpenAI + embedding deployment)
+  - Cognitive Services (Document Intelligence + Microsoft Foundry + embedding deployment)
+  - Microsoft Foundry project
   - AI Search
   - Function App (Linux Y1 Consumption, Python 3.11)
   - Event Grid (system topic + subscription to queue)
@@ -17,7 +18,9 @@
 
   Based on: Azure-Samples/chat-with-your-data-solution-accelerator
   Parent SHA: 5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3
-  Spec: .docs/specs/2026-06-02-bicep-mvp-deploy
+  Specs:
+  - .docs/specs/2026-06-02-bicep-mvp-deploy
+  - .docs/specs/2026-11-14-foundry-integration
 */
 
 targetScope = 'subscription'
@@ -51,8 +54,8 @@ param tags object = {}
 #disable-next-line no-unused-params // Used in T0003-04 (search module)
 param searchServiceSku string = 'basic'
 
-@description('Azure OpenAI account SKU')
-#disable-next-line no-unused-params // Used in T0003-03 (openAi module)
+@description('Microsoft Foundry account SKU (parameter name retained for deployment compatibility)')
+#disable-next-line no-unused-params // Used in T0004-03 (foundry module)
 param openAiSku string = 'S0'
 
 @description('Document Intelligence account SKU')
@@ -187,7 +190,7 @@ module keyVault 'modules/key-vault/key-vault.bicep' = {
   }
 }
 
-// T0003-03: documentIntelligence + openAi + embedding deployment
+// T0003-03, T0004-03: Document Intelligence + Foundry + embedding deployment
 module documentIntelligence 'modules/cognitive-services/account/cognitive-services-account.bicep' = {
   name: 'document-intelligence-deployment'
   scope: rg
@@ -202,17 +205,31 @@ module documentIntelligence 'modules/cognitive-services/account/cognitive-servic
   }
 }
 
-module openAi 'modules/cognitive-services/account/cognitive-services-account.bicep' = {
-  name: 'openai-deployment'
+module foundry 'modules/cognitive-services/account/cognitive-services-account.bicep' = {
+  name: 'foundry-deployment'
   scope: rg
   params: {
-    name: '${abbrs.ai.openAIService}${resourceToken}'
+    name: '${abbrs.ai.aiServices}${resourceToken}'
     location: location
-    kind: 'OpenAI'
+    kind: 'AIServices'
     skuName: openAiSku
     tags: baseTags
     disableLocalAuth: false // Allow key fallback per DEC-005
     publicNetworkAccess: 'Enabled'
+    allowProjectManagement: true
+  }
+}
+
+module foundryProject 'modules/cognitive-services/project/foundry-project.bicep' = {
+  name: 'foundry-project-deployment'
+  scope: rg
+  params: {
+    accountName: foundry.outputs.name
+    name: '${abbrs.ai.aiHubProject}${resourceToken}'
+    location: location
+    tags: baseTags
+    displayName: '${environmentName} document ingestion'
+    projectDescription: 'Microsoft Foundry project for the doc-ingest-pipeline solution'
   }
 }
 
@@ -220,7 +237,7 @@ module embeddingDeployment 'modules/cognitive-services/embedding-deployment.bice
   name: 'embedding-deployment'
   scope: rg
   params: {
-    openAiAccountName: openAi.outputs.name
+    accountName: foundry.outputs.name
     deploymentName: 'text-embedding-3-small'
     modelName: 'text-embedding-3-small'
     modelVersion: '1'
@@ -274,7 +291,7 @@ module functionApp 'modules/function/function-app.bicep' = {
     azureBlobContainerName: 'documents'
     documentProcessingQueueName: 'doc-processing'
     azureFormRecognizerEndpoint: documentIntelligence.outputs.endpoint
-    azureOpenAiEndpoint: openAi.outputs.endpoint
+    azureOpenAiEndpoint: foundry.outputs.endpoint
     azureOpenAiEmbeddingModel: 'text-embedding-3-small'
     azureOpenAiEmbeddingModelDims: '1536'
     azureSearchService: search.outputs.endpoint
@@ -315,8 +332,10 @@ module roleAssignments 'modules/roleassignments/role-assignments.bicep' = {
     deployingUserPrincipalType: principalType
     storageAccountId: storage.outputs.id
     searchServiceId: search.outputs.id
+    searchServicePrincipalId: search.outputs.systemAssignedIdentityPrincipalId
     documentIntelligenceId: documentIntelligence.outputs.id
-    openAiId: openAi.outputs.id
+    foundryAccountId: foundry.outputs.id
+    foundryAccountPrincipalId: foundry.outputs.systemAssignedIdentityPrincipalId
     keyVaultId: keyVault.outputs.id
   }
 }
@@ -335,9 +354,17 @@ output AZURE_BLOB_CONTAINER_NAME string = 'documents'
 
 // Cognitive Services outputs
 output AZURE_FORM_RECOGNIZER_ENDPOINT string = documentIntelligence.outputs.endpoint
-output AZURE_OPENAI_ENDPOINT string = openAi.outputs.endpoint
+output AZURE_OPENAI_ENDPOINT string = foundry.outputs.endpoint
 output AZURE_OPENAI_EMBEDDING_MODEL string = 'text-embedding-3-small'
 output AZURE_OPENAI_EMBEDDING_MODEL_DIMS string = '1536'
+
+// Microsoft Foundry outputs
+output AZURE_AI_FOUNDRY_ACCOUNT_ID string = foundry.outputs.id
+output AZURE_AI_FOUNDRY_ACCOUNT_NAME string = foundry.outputs.name
+output AZURE_AI_FOUNDRY_ACCOUNT_PRINCIPAL_ID string = foundry.outputs.systemAssignedIdentityPrincipalId
+output AZURE_AI_FOUNDRY_PROJECT_ID string = foundryProject.outputs.id
+output AZURE_AI_FOUNDRY_PROJECT_NAME string = foundryProject.outputs.name
+output AZURE_AI_FOUNDRY_PROJECT_PRINCIPAL_ID string = foundryProject.outputs.systemAssignedIdentityPrincipalId
 
 // Search outputs
 output AZURE_SEARCH_ENDPOINT string = search.outputs.endpoint
@@ -363,7 +390,7 @@ output SERVICE_FUNCTION_URI string = 'https://${functionApp.outputs.defaultHostN
 // output AZURE_SEARCH_SERVICE string = search.outputs.name
 // output AZURE_SEARCH_INDEX string = 'doc-ingest-index'
 // output AZURE_FORM_RECOGNIZER_ENDPOINT string = documentIntelligence.outputs.endpoint
-// output AZURE_OPENAI_ENDPOINT string = openAi.outputs.endpoint
+// output AZURE_OPENAI_ENDPOINT string = foundry.outputs.endpoint
 // output AZURE_OPENAI_EMBEDDING_MODEL string = 'text-embedding-3-small'
 // output AZURE_OPENAI_EMBEDDING_MODEL_DIMS string = '1536'
 // output APPLICATIONINSIGHTS_CONNECTION_STRING string = appInsights.outputs.connectionString

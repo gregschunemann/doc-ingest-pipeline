@@ -1,6 +1,6 @@
 # Component Reuse Map
 
-> Last Updated: 2026-06-02
+> Last Updated: 2026-11-14
 > Version: 1.0.0
 > Source repo: [Azure-Samples/chat-with-your-data-solution-accelerator](https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator)
 > Source branch / commit at planning time: `main` (record exact SHA at time of copy in each row's "Notes" column)
@@ -23,7 +23,7 @@ flowchart LR
   http[HTTP: BatchStartProcessing / AddURLEmbeddings] --> fn
   fn -->|Push mode| di[Document Intelligence]
   di --> chunk[Chunking strategies]
-  chunk --> emb[AOAI Embeddings]
+  chunk --> emb[Microsoft Foundry<br/>OpenAI Embeddings]
   emb --> idx[(Azure AI Search<br/>index)]
   fn -.Integrated Vectorization mode.-> ivx[AI Search Indexer + Skillset<br/>AOAI Embedding Skill]
   ivx --> idx
@@ -158,8 +158,9 @@ flowchart LR
 | `infra/modules/storage/storage-account/` | MODIFY | `infra/modules/storage/storage-account/` | Simplified from parent SHA `5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3` per T0003-02; trimmed AVM imports, private endpoints, network ACLs, custom domain support (deferred to Phase 5) |
 | `infra/modules/storage/blob-container.bicep` | NEW | `infra/modules/storage/blob-container.bicep` | Created per T0003-02 (not in parent) |
 | `infra/modules/storage/queue.bicep` | NEW | `infra/modules/storage/queue.bicep` | Created per T0003-02 (not in parent) |
-| `infra/modules/cognitive-services/account/` | MODIFY | `infra/modules/cognitive-services/account/` | Simplified from parent SHA `5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3` per T0003-03; generic account module supporting FormRecognizer and OpenAI kinds, trimmed chat deployments (moved to embedding-deployment.bicep), API version updated to 2024-10-01 |
-| `infra/modules/cognitive-services/embedding-deployment.bicep` | NEW | `infra/modules/cognitive-services/embedding-deployment.bicep` | Created per T0003-03 (not in parent); deploys text-embedding-3-small with GlobalStandard SKU per T0003-00 amendment |
+| `infra/modules/cognitive-services/account/` | MODIFY | `infra/modules/cognitive-services/account/` | Simplified from parent SHA `5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3` per T0003-03, then extended in T0004-01 for stable `2025-06-01` `AIServices` accounts and opt-in project management; still supports the existing FormRecognizer deployment |
+| `infra/modules/cognitive-services/project/foundry-project.bicep` | NEW | `infra/modules/cognitive-services/project/foundry-project.bicep` | Created per T0004-02 using the stable direct `Microsoft.CognitiveServices/accounts/projects@2025-06-01` schema; no suitable standalone parent/AVM module was available |
+| `infra/modules/cognitive-services/embedding-deployment.bicep` | NEW | `infra/modules/cognitive-services/embedding-deployment.bicep` | Created per T0003-03 (not in parent); generalized in T0004-03 to deploy text-embedding-3-small beneath the Foundry AIServices account |
 | `infra/modules/search/search-service.bicep` | NEW | `infra/modules/search/search-service.bicep` | Created per T0003-04 (not in parent); Azure AI Search with Basic SKU for MVP, API version 2023-11-01 |
 | `infra/modules/monitor/log-analytics-workspace.bicep` | NEW | `infra/modules/monitor/log-analytics-workspace.bicep` | Created per T0003-05 (not in parent); simplified from parent's AVM-based approach, PerGB2018 SKU with 30-day retention |
 | `infra/modules/monitor/application-insights.bicep` | NEW | `infra/modules/monitor/application-insights.bicep` | Created per T0003-05 (not in parent); workspace-based App Insights connected to Log Analytics |
@@ -167,14 +168,14 @@ flowchart LR
 | `infra/modules/function/app-service-plan.bicep` | NEW | `infra/modules/function/app-service-plan.bicep` | Created per T0003-07 (not in parent); Linux Y1 Consumption plan for MVP |
 | `infra/modules/function/function-app.bicep` | MODIFY | `infra/modules/function/function-app.bicep` | Simplified from parent SHA `5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3` per T0003-07; system-assigned MI, Python 3.11, all app settings per tech-spec table, AzureWebJobsStorage uses connection string (Y1 fallback) |
 | `infra/modules/eventgrid/eventgrid-system-topic.bicep` | MODIFY | `infra/modules/eventgrid/eventgrid-system-topic.bicep` | Simplified from parent SHA `5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3` per T0003-08; removed AVM module dependency, direct Event Grid resources, BlobCreated trigger on 'documents' container → 'doc-processing' queue |
-| `infra/modules/roleassignments/role-assignments.bicep` | NEW | `infra/modules/roleassignments/role-assignments.bicep` | Created per T0003-09 (new module); implements 7 Function App MI role assignments + 2 break-glass user assignments per tech-spec Role Assignments Matrix; simplified from parent SHA `5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3` (parent used AVM pattern module, this is direct assignment approach) |
+| `infra/modules/roleassignments/role-assignments.bicep` | NEW | `infra/modules/roleassignments/role-assignments.bicep` | Created per T0003-09 (new module) and extended in T0004-04; implements 9 Function App MI assignments, 3 Foundry/Search integration assignments, and 2 optional break-glass user assignments with deterministic names |
 | `infra/modules/app/function.bicep` | REUSE | `infra/modules/app/function.bicep` | |
 | `infra/modules/app/eventgrid.bicep` | REUSE | `infra/modules/app/eventgrid.bicep` | Blob events to Storage Queue |
 | `infra/modules/app/roleassignments.bicep` | MODIFY | `infra/modules/app/roleassignments.bicep` | Trim assignments to only Storage, Search, Document Intelligence, AOAI, Key Vault |
 | `infra/modules/key-vault/` | REUSE | `infra/modules/key-vault/` | |
 | `infra/modules/core/` | MODIFY | `infra/modules/core/` | Cherry-pick search service + indexer-relevant modules |
 | `infra/abbreviations.json` | REUSE | `infra/abbreviations.json` | |
-| `infra/main.bicep` | MODIFY | `infra/main.bicep` | New top-level composition: Storage + Queue + Event Grid + Search + DI + AOAI(embeddings) + Function + KV + RBAC |
+| `infra/main.bicep` | MODIFY | `infra/main.bicep` | Top-level composition updated in T0004-03: Storage + Queue + Event Grid + Search + DI + Microsoft Foundry account/project/embeddings + Function + KV + RBAC |
 | `infra/main.parameters.json` | MODIFY | `infra/main.parameters.json` | Strip unused parameters |
 
 ### IaC explicitly excluded

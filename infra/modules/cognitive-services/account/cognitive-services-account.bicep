@@ -9,10 +9,9 @@
   Parent SHA: 5c99c241b3ef4f4bbbcfdcca0d4b4b3a405424c3
 
   Trimmed to MVP scope per spec-0003:
-  - Generic account module supporting both FormRecognizer and OpenAI kinds
+  - Generic account module supporting FormRecognizer, OpenAI, and AIServices kinds
   - No private endpoints (deferred to Phase 5)
   - No network restrictions (Phase 5)
-  - No custom domain (not in scope)
   - Deployments handled by separate embedding-deployment.bicep module
 */
 
@@ -26,6 +25,7 @@ param location string = resourceGroup().location
 @allowed([
   'FormRecognizer'
   'OpenAI'
+  'AIServices'
   'CognitiveServices'
   'ComputerVision'
   'ContentSafety'
@@ -51,9 +51,12 @@ param publicNetworkAccess string = 'Enabled'
 @description('Restore the service if it was soft-deleted')
 param restore bool = false
 
+@description('Allow Microsoft Foundry projects to be created under this account')
+param allowProjectManagement bool = false
+
 // ========== Resource ==========
 
-resource cognitiveAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
+resource cognitiveAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
   name: name
   location: location
   tags: tags
@@ -69,6 +72,7 @@ resource cognitiveAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
     publicNetworkAccess: publicNetworkAccess
     disableLocalAuth: disableLocalAuth
     restore: restore
+    allowProjectManagement: allowProjectManagement
     // networkAcls removed for MVP: FormRecognizer doesn't support bypass: 'AzureServices'
     // Phase 5 will re-introduce with kind-specific logic
   }

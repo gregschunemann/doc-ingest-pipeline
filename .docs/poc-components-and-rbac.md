@@ -6,11 +6,12 @@
 
 ## 1. Solution in one paragraph
 
-A headless, event-driven ingestion service. A document uploaded to Blob Storage raises an Event Grid event, which lands in a Storage Queue. A queue-triggered Azure Function parses the document with Document Intelligence, chunks it, embeds the chunks with Azure OpenAI, and writes chunks and vectors to Azure AI Search. There is no UI. Downstream RAG, search, or agent solutions query the Search indexes directly.
+A headless, event-driven ingestion service. A document uploaded to Blob Storage raises an Event Grid event, which lands in a Storage Queue. A queue-triggered Azure Function parses the document with Document Intelligence, chunks it, embeds the chunks through a Microsoft Foundry account, and writes chunks and vectors to Azure AI Search. There is no UI. Downstream RAG, search, or agent solutions query the Search indexes directly.
 
 ```text
 Uploader -> Blob (documents) -> Event Grid system topic -> Queue (doc-processing)
-         -> Function App (managed identity) -> Document Intelligence -> Azure OpenAI (embeddings) -> AI Search
+         -> Function App (managed identity) -> Document Intelligence -> Microsoft Foundry (embeddings) -> AI Search
+                                                            Foundry account MI <-> AI Search MI
                                             \-> poison queue on repeated failure
 ```
 
@@ -25,11 +26,11 @@ All resources are created in one resource group (`rg-<environmentName>`) in a si
 | 3 | **Event Grid system topic and subscription** | Source is the storage account. Delivers `BlobCreated` only to the `doc-processing` queue. Up to 30 delivery attempts. | Turns an upload into a queue message. Deletions are not propagated automatically. |
 | 4 | **Function App and App Service Plan** | Linux Flex Consumption (FC1), Python 3.11, 2 GB instances, max 100 instances, system-assigned managed identity, HTTPS only, FTPS off. | Runs the ingestion code. Details in section 3. |
 | 5 | **Azure AI Document Intelligence** | `FormRecognizer`, S0, custom subdomain, public network, local (key) auth enabled. | Parses documents with `prebuilt-layout` (general), `prebuilt-read` (text only), or `prebuilt-contract` (contract entities). Default strategy in the template is `contract`. |
-| 6 | **Azure OpenAI** and `text-embedding-3-small` deployment | S0, model version 1, GlobalStandard capacity 30, 1536 dimensions, public network, key auth enabled. | Generates embeddings for each chunk in push mode. Quota and regional availability must be confirmed up front. |
+| 6 | **Microsoft Foundry account and project**, plus `text-embedding-3-small` deployment | `AIServices` S0 account with project management enabled, stable child project, system-assigned identities, model version 1, GlobalStandard capacity 30, 1536 dimensions, public network, local auth enabled. | Generates embeddings for each chunk and provides a Foundry project boundary. AI Search connects with managed identity through the parent Foundry account identity. |
 | 7 | **Azure AI Search** | Basic SKU, 1 replica, 1 partition, public network, API-key and Entra auth both allowed. | Stores chunks and vectors. The app creates `doc-ingest-index` (general) and `doc-ingest-contracts` (contracts) on first processing. Query these from downstream apps. |
 | 8 | **Key Vault** | Standard, RBAC authorization, soft delete 90 days, **purge protection on**, public network. | Optional secret store for key-based fallback. The default managed-identity path does not read secrets. Treat it as provisioned but largely idle in the POC. |
 | 9 | **Log Analytics and Application Insights** | PerGB2018, 30-day retention. | Function telemetry, traces, failures, and the main troubleshooting surface. |
-| 10 | **Role assignments** | 9 data-plane grants to the Function identity and 2 to the deployer. See section 4. | Gives the managed identity least-privilege access, so no keys are needed. |
+| 10 | **Role assignments** | 9 data-plane grants to the Function identity, 3 cross-service Foundry/Search grants, and 2 optional deployer grants. See section 5. | Gives each managed identity least-privilege access, so no keys are needed for service integration. |
 
 ## 3. Function App endpoints
 
@@ -56,6 +57,9 @@ Two embedding modes exist, selected by `AZURE_SEARCH_USE_INTEGRATED_VECTORIZATIO
 | -------- | ----------- |
 | **Deployer** | The person or pipeline that provisions the solution. |
 | **Function App managed identity** | System-assigned. Created at deploy time and granted data-plane roles by the template. |
+| **Foundry account managed identity** | System-assigned. Used by Foundry project connections to access Azure AI Search. |
+| **Foundry project managed identity** | System-assigned and exported for future project workloads. It does not receive duplicate Search roles. |
+| **Azure AI Search managed identity** | System-assigned. Granted permission to call the Foundry-hosted embedding model. |
 | **Operator** | Day-2 support: monitoring, queue triage, re-processing. |
 | **Content contributor** | People or systems that upload documents. |
 | **Consumer** | Downstream apps or users that query the Search indexes. |
@@ -77,7 +81,7 @@ Notes:
 - Resource providers must be registered: `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.EventGrid`, `Microsoft.CognitiveServices`, `Microsoft.Search`, `Microsoft.KeyVault`, `Microsoft.Insights`, `Microsoft.OperationalInsights`. Registration needs Contributor or higher, or a subscription admin to do it ahead of time.
 - Code deployment to the Function App uploads a package to the `app-package` blob container using the deployer's identity. This works because the template grants the deployer **Storage Blob Data Contributor** (see 5.3). Contributor is a management-plane role and does not allow blob data access.
 - **Entra ID directory roles are not required.** The deployer only needs to resolve their own object ID. No app registrations or directory roles are used.
-- **Azure OpenAI quota** (GlobalStandard, 30 units of `text-embedding-3-small`) must be available in the subscription and region. This is a capacity check, not a role. Without it the deployment fails.
+- **Microsoft Foundry model quota** (GlobalStandard, 30 units of `text-embedding-3-small`) must be available in the subscription and region. This is a capacity check, not a role. Without it the deployment fails.
 - Subscription policy (allowed regions, required tags, denied public network access, shared-key denial) can block the deployment regardless of role.
 
 ### 5.3 Roles the template grants automatically
@@ -95,8 +99,19 @@ These are created by [role-assignments.bicep](../infra/modules/roleassignments/r
 | AI Search | Search Index Data Contributor | `8ebe5a00-799e-43f5-93ac-243d3dce84a7` | Write and delete documents in the indexes. |
 | AI Search | Search Service Contributor | `7ca78c08-252a-4471-8644-bb5ff32d4ba0` | Create and update indexes, indexers, and skillsets. |
 | Document Intelligence | Cognitive Services User | `a97b65f3-24c7-4388-baec-2e87135dc908` | Call the analyze APIs. |
-| Azure OpenAI | Cognitive Services OpenAI User | `5e0bd9bd-7b93-4f28-af87-19fc36ad61bd` | Call the embeddings API. |
+| Microsoft Foundry account | Cognitive Services OpenAI User | `5e0bd9bd-7b93-4f28-af87-19fc36ad61bd` | Call the embeddings API. |
 | Key Vault | Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | Read secrets (key-fallback only). |
+
+**Foundry and AI Search managed identities (service-to-service)**
+
+| Principal | Scope | Role | Role ID | Why |
+| --------- | ----- | ---- | ------- | --- |
+| Foundry account MI | AI Search | Search Index Data Contributor | `8ebe5a00-799e-43f5-93ac-243d3dce84a7` | Read and write index data through a Foundry project connection. |
+| Foundry account MI | AI Search | Search Service Contributor | `7ca78c08-252a-4471-8644-bb5ff32d4ba0` | Read service metadata and manage Search objects through the connection. |
+| AI Search MI | Microsoft Foundry account | Cognitive Services OpenAI User | `5e0bd9bd-7b93-4f28-af87-19fc36ad61bd` | Call the Foundry-hosted embedding deployment for integrated vectorization. |
+
+The Foundry connection authorization is assigned to the parent account identity,
+not the child project identity, per the Foundry project connection model.
 
 **Event Grid** needs no assignment. The system-topic-to-queue delivery works without a managed-identity role.
 
@@ -132,13 +147,13 @@ RBAC propagation can take several minutes after assignment. Plan for this during
 
 1. **Region and quota.** Confirm that the `text-embedding-3-small` GlobalStandard capacity is available. GlobalStandard does not keep processing in the resource's region. If data residency matters, the template must change.
 2. **Network posture.** Everything is public today. No private endpoints or VNET integration are included. Confirm whether the customer policy allows that for a POC.
-3. **Shared-key and local auth.** The template leaves storage shared-key access and key auth on Search, Document Intelligence, and OpenAI **enabled** as a fallback. Comments in the Function module say shared key is disabled, but `main.bicep` sets it to `true`. The identity-based settings mean it can probably be turned off. Validate this against customer policy, because many tenants deny shared-key access.
+3. **Shared-key and local auth.** The template leaves storage shared-key access and local auth on Search, Document Intelligence, and the Foundry account **enabled** as a fallback. The identity-based settings mean it can probably be turned off. Validate this against customer policy, because many tenants deny shared-key access.
 4. **Principal for deployer grants.** Decide whether the Storage Blob Data Contributor and Search Index Data Reader grants go to a named user, a group, or a service principal.
 5. **Function keys and the anonymous helper.** HTTP endpoints rely on Function keys. Decide who holds them. The `combine_pages_and_chunknos` helper is anonymous. If integrated-vectorization mode is not used, consider disabling it.
-6. **Cost guardrails.** Max instances is 100. For a POC, cap this low to protect Document Intelligence and OpenAI throughput and spend. `BatchStartProcessing` reprocesses everything, so restrict who gets the key.
-7. **Integrated vectorization mode.** If chosen, the Search service's own managed identity needs additional roles that the template does not grant today. It needs Storage Blob Data Reader on Storage and Cognitive Services OpenAI User on OpenAI. Stay in push mode for the POC to avoid this.
+6. **Cost guardrails.** Max instances is 100. For a POC, cap this low to protect Document Intelligence and Foundry model throughput and spend. `BatchStartProcessing` reprocesses everything, so restrict who gets the key.
+7. **Integrated vectorization mode.** The template grants the Search identity `Cognitive Services OpenAI User` on Foundry. A Search indexer that reads Blob Storage with managed identity also needs `Storage Blob Data Reader`, which is not included in this Foundry/Search integration change. Stay in push mode unless the complete indexer identity path is configured.
 8. **Key Vault purge protection.** It is on, so a deleted vault name stays reserved for the retention period. This matters if the POC is torn down and recreated with the same name.
-9. **Role assignment count output.** The `functionAppRoleAssignmentsCount` output in the role-assignments module says 8, but 9 Function identity assignments are actually created. This is cosmetic.
+9. **Project identity scope.** The Foundry project identity is enabled and exported, but intentionally receives no Search role because Foundry project connections authorize with the parent Foundry account identity.
 10. **Deletion handling.** Only `BlobCreated` events are routed. Deleting a source blob does not remove its chunks from the index.
 
 ## 7. Quick reference: minimum role set for the POC
@@ -147,6 +162,8 @@ RBAC propagation can take several minutes after assignment. Plan for this during
 | --- | ----- |
 | Deployer | Contributor + User Access Administrator (or Role Based Access Control Administrator), at subscription scope |
 | Function managed identity | The 9 assignments in 5.3 (automatic) |
+| Foundry account managed identity | Search Index Data Contributor + Search Service Contributor on AI Search (automatic) |
+| AI Search managed identity | Cognitive Services OpenAI User on the Foundry account (automatic) |
 | Uploader | Storage Blob Data Contributor on `documents` |
 | Operator | Website Contributor on the Function App, Storage Queue Data Reader on Storage, Monitoring Reader or Reader on the RG, Search Index Data Reader on Search |
 | Downstream consumer | Search Index Data Reader on Search |

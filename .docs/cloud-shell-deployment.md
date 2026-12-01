@@ -24,8 +24,8 @@ Confirm these items with the Azure administrator:
 | Tenant and subscription | The customer tenant ID and target subscription ID. |
 | Deployment identity | An interactive user with Contributor plus User Access Administrator at subscription scope, or equivalent approved permissions. Contributor alone cannot create role assignments. |
 | Environment name | A short, unique lowercase name such as `contoso-ingest-dev`. |
-| Region | An approved region supporting Linux Flex Consumption, AI Search, Document Intelligence, and the embedding deployment below. |
-| Azure OpenAI quota | `text-embedding-3-small`, model version `1`, GlobalStandard capacity **30**. GlobalStandard does not guarantee processing stays in the resource's region. |
+| Region | An approved region supporting Linux Flex Consumption, AI Search, Document Intelligence, the Microsoft Foundry account and project, and the embedding deployment below. |
+| Microsoft Foundry model quota | `text-embedding-3-small`, model version `1`, GlobalStandard capacity **30**. GlobalStandard does not guarantee processing stays in the resource's region. |
 | Resource providers | `Microsoft.Web`, `Microsoft.Storage`, `Microsoft.EventGrid`, `Microsoft.CognitiveServices`, `Microsoft.Search`, `Microsoft.KeyVault`, `Microsoft.Insights`, `Microsoft.OperationalInsights`. |
 | GitHub access | Write access to an approved customer repository containing this solution, and permission to read it from Cloud Shell. |
 
@@ -155,13 +155,17 @@ The `using` path is relative to the parameter file. With the file under `infra`,
 | Azure region | `location`; confirm availability and policy first. |
 | Deployer data-plane access | `principalId` and `principalType`. |
 | AI Search SKU | `searchServiceSku`; `basic` is the starting value, `standard` is another option. Check service capabilities and availability before choosing. |
-| Other service SKUs | `openAiSku`, `documentIntelligenceSku`, `storageSku`; use service-supported values. |
+| Other service SKUs | `openAiSku` (the compatibility name for the Microsoft Foundry account SKU), `documentIntelligenceSku`, `storageSku`; use service-supported values. |
 | Ingestion mode | `useIntegratedVectorization = false` selects Push mode; `true` selects Integrated Vectorization. |
 | Customer metadata | The `tags` object. |
 
 The template's default `azd-env-name`, `azd-template-name`, and
 `environment: dev` tags take precedence over matching custom tags.
 Production tagging requirements may need a reviewed template change.
+Integrated Vectorization also requires the AI Search managed identity to have
+`Storage Blob Data Reader` on the source storage scope. The template does not
+assign that role, so keep `useIntegratedVectorization = false` unless the
+complete indexer identity path has been configured and reviewed.
 Embedding model/capacity, Python version, extraction strategy, network settings,
 and index/container/queue names are currently fixed in the template; arbitrary
 new `.env` keys cannot override them.
@@ -234,7 +238,16 @@ az deployment sub what-if --name "$ENV_NAME-infra" --location "$LOCATION" --para
 
 Azure CLI compiles the template and parameters. The `using` statement identifies
 the template, so no additional `--template-file` argument is needed.
-Review the resources, region, SKUs, tags, role assignments, and any replacements
+Confirm the preview includes the Microsoft Foundry `AIServices` account, its
+child project, the `text-embedding-3-small` deployment, and these managed-identity
+paths:
+
+- Function App to Foundry: `Cognitive Services OpenAI User`.
+- Foundry account to AI Search: `Search Index Data Contributor` and
+  `Search Service Contributor`.
+- AI Search to Foundry: `Cognitive Services OpenAI User`.
+
+Also review the region, SKUs, tags, other role assignments, and any replacements
 or deletions with the customer. Resolve policy and quota errors before proceeding.
 
 After approval, provision:
@@ -246,6 +259,12 @@ az deployment sub create --name "$ENV_NAME-infra" --location "$LOCATION" --param
 Wait for successful completion. In Portal, open the subscription's
 **Deployments**, select `<environment>-infra`, and check **Outputs**. Note
 `AZURE_RESOURCE_GROUP` and `SERVICE_FUNCTION_NAME`; you will use them next.
+Also confirm the deployment returned:
+
+- `AZURE_AI_FOUNDRY_ACCOUNT_NAME` and
+  `AZURE_AI_FOUNDRY_ACCOUNT_PRINCIPAL_ID`.
+- `AZURE_AI_FOUNDRY_PROJECT_NAME` and
+  `AZURE_AI_FOUNDRY_PROJECT_PRINCIPAL_ID`.
 
 ## 7. Create the deployment `.env` and deploy code
 
@@ -305,24 +324,43 @@ customer values in the Bicep parameter file, avoiding environment-variable
 export scripts. Changing `.env` does not change deployed infrastructure or
 template-owned Function App settings.
 
-## 8. Verify ingestion in the Azure Portal
+## 8. Verify Foundry, RBAC, and ingestion in the Azure Portal
 
-1. Open the deployed Function App and its **Functions** view. Allow startup time;
+1. Open the resource group and confirm it contains a Microsoft Foundry
+   `AIServices` account, its child project, and the
+   `text-embedding-3-small` deployment.
+2. Open the Foundry account and project **Identity** pages and confirm both
+   system-assigned managed identities are enabled. The project identity is
+   exported for future project-scoped integrations but intentionally has no
+   duplicate AI Search role.
+3. On the AI Search resource, open **Access control (IAM) > Check access**.
+   Search for the Foundry account principal ID from step 6 and verify
+   `Search Index Data Contributor` and `Search Service Contributor`.
+4. On the Foundry account, open **Access control (IAM) > Check access**.
+   Verify that both the AI Search managed identity and Function App managed
+   identity have `Cognitive Services OpenAI User`. RBAC propagation can take
+   several minutes after deployment.
+5. Open the deployed Function App and its **Functions** view. Allow startup time;
    expect `batch_push_results`, `batch_start_processing`, `add_url_embeddings`,
    and `combine_pages_and_chunknos`. An empty list or worker/import exception
    requires investigation.
-2. Open the deployed Storage account, then **Data storage > Containers >
+6. Open the deployed Storage account, then **Data storage > Containers >
    documents**. Use **Upload** to upload one small approved, non-sensitive PDF
    with a unique filename. Use your Entra user account, not account keys.
-3. Wait a few minutes, reopen the blob, and inspect its **Metadata**.
+7. Wait a few minutes, reopen the blob, and inspect its **Metadata**.
    Under the default Push configuration, expect `embeddings_added` = `true`.
-4. Open the deployed AI Search service's **Search explorer**, select
+8. Open the deployed AI Search service's **Search explorer**, select
    `doc-ingest-contracts`, and confirm matching chunks for the uploaded file.
    The application creates the index during processing, not provisioning.
 
 Success requires both the completion metadata and matching indexed chunks.
 For Integrated Vectorization, also inspect its indexer run status and resulting
 index; do not assume the default Push-mode contract destination.
+
+The template creates the Foundry account, project, model deployment, identities,
+and RBAC assignments. It does not create a Foundry project connection to AI
+Search. The ingestion pipeline does not require that connection; create one
+separately only if a later Foundry agent or project workflow needs it.
 
 If processing fails, inspect Function App Application Insights exceptions and
 **Peek**, rather than dequeue, messages in `doc-processing-poison`.
@@ -386,5 +424,6 @@ already exists. Authenticate `azd` again if its session expired.
 - [VS Code for the Web capabilities and limitations](https://code.visualstudio.com/docs/remote/vscode-web)
 - [Cloud Shell and persistence](https://learn.microsoft.com/azure/cloud-shell/features)
 - [Bicep parameter files](https://learn.microsoft.com/azure/azure-resource-manager/bicep/parameter-files)
+- [Connect Azure AI Search to a Foundry project](https://learn.microsoft.com/azure/foundry/agents/how-to/tools/ai-search#setup)
 - [Manage `azd` environment files](https://learn.microsoft.com/azure/developer/azure-developer-cli/manage-environment-variables)
 - [Azure Functions deployment and remote builds](https://learn.microsoft.com/azure/developer/azure-developer-cli/function-app-deployments)

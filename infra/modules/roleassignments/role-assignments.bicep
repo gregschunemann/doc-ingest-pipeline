@@ -9,8 +9,9 @@
   New module for spec-0003 T0003-09 (simplified from parent's AVM approach).
   Parent reference: infra/modules/app/roleassignments.bicep (uses AVM pattern module)
 
-  MVP scope:
-  - 8 production role assignments (Function App MI → resources)
+  Scope:
+  - Production role assignments for the Function App MI
+  - Bidirectional Microsoft Foundry and Azure AI Search managed-identity integration
   - 2 break-glass role assignments (deploying user → RG-scoped read access)
   - All role definition GUIDs pinned per tech-spec table
 */
@@ -31,11 +32,17 @@ param storageAccountId string
 @description('Resource ID of the search service')
 param searchServiceId string
 
+@description('Principal ID of the Search service system-assigned managed identity')
+param searchServicePrincipalId string
+
 @description('Resource ID of the Document Intelligence account')
 param documentIntelligenceId string
 
-@description('Resource ID of the Azure OpenAI account')
-param openAiId string
+@description('Resource ID of the Microsoft Foundry account')
+param foundryAccountId string
+
+@description('Principal ID of the Microsoft Foundry account system-assigned managed identity')
+param foundryAccountPrincipalId string
 
 @description('Resource ID of the Key Vault')
 param keyVaultId string
@@ -50,12 +57,12 @@ resource searchService 'Microsoft.Search/searchServices@2023-11-01' existing = {
   name: split(searchServiceId, '/')[8]
 }
 
-resource documentIntelligence 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = {
+resource documentIntelligence 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
   name: split(documentIntelligenceId, '/')[8]
 }
 
-resource openAi 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = {
-  name: split(openAiId, '/')[8]
+resource foundryAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
+  name: split(foundryAccountId, '/')[8]
 }
 
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
@@ -143,13 +150,46 @@ resource functionToDocumentIntelligence 'Microsoft.Authorization/roleAssignments
   }
 }
 
-// 6. Function App → Cognitive Services OpenAI User (Azure OpenAI)
-resource functionToOpenAi 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(functionAppPrincipalId, '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd', openAiId)
-  scope: openAi
+// 6. Function App → Cognitive Services OpenAI User (Microsoft Foundry)
+resource functionToFoundryOpenAi 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(functionAppPrincipalId, '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd', foundryAccountId)
+  scope: foundryAccount
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd')
     principalId: functionAppPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// 6b. Foundry account → Search Index Data Contributor
+resource foundryToSearchIndex 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(foundryAccountPrincipalId, '8ebe5a00-799e-43f5-93ac-243d3dce84a7', searchServiceId)
+  scope: searchService
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8ebe5a00-799e-43f5-93ac-243d3dce84a7')
+    principalId: foundryAccountPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// 6c. Foundry account → Search Service Contributor
+resource foundryToSearchService 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(foundryAccountPrincipalId, '7ca78c08-252a-4471-8644-bb5ff32d4ba0', searchServiceId)
+  scope: searchService
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0')
+    principalId: foundryAccountPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// 6d. Search service → Cognitive Services OpenAI User (Microsoft Foundry)
+resource searchToFoundryOpenAi 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(searchServicePrincipalId, '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd', foundryAccountId)
+  scope: foundryAccount
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd')
+    principalId: searchServicePrincipalId
     principalType: 'ServicePrincipal'
   }
 }
@@ -196,5 +236,6 @@ resource userToSearchIndexReader 'Microsoft.Authorization/roleAssignments@2022-0
 
 // ========== Outputs ==========
 
-output functionAppRoleAssignmentsCount int = 8
+output functionAppRoleAssignmentsCount int = 9
+output serviceIntegrationRoleAssignmentsCount int = 3
 output userRoleAssignmentsCount int = empty(deployingUserPrincipalId) ? 0 : 2

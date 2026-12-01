@@ -2,14 +2,15 @@
 // Licensed under the MIT License.
 
 /*
-  AOAI Embedding Model Deployment module for doc-ingest-pipeline.
+  Azure OpenAI embedding model deployment module for doc-ingest-pipeline.
 
-  Creates a deployment of text-embedding-3-small under an OpenAI account.
+  Creates a deployment of text-embedding-3-small under a Cognitive Services account
+  that supports the OpenAI model format, including Microsoft Foundry AIServices.
   Spec-0003 T0003-00 amendment: SKU is GlobalStandard (not Standard) per preflight check.
 */
 
-@description('Name of the parent OpenAI account')
-param openAiAccountName string
+@description('Name of the parent Cognitive Services account')
+param accountName string
 
 @description('Name of the deployment')
 param deploymentName string = 'text-embedding-3-small'
@@ -32,13 +33,13 @@ param skuCapacity int = 30
 
 // ========== Resources ==========
 
-resource openAiAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = {
-  name: openAiAccountName
+resource cognitiveServicesAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = {
+  name: accountName
 }
 
 resource embeddingDeployment 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
   name: deploymentName
-  parent: openAiAccount
+  parent: cognitiveServicesAccount
   sku: {
     name: skuName
     capacity: skuCapacity

@@ -20,7 +20,7 @@ flowchart LR
     end
     subgraph AI_Services["AI Services"]
         DI["Document Intelligence"]
-        AOAI["Azure OpenAI<br/>text-embedding-3-small"]
+        FOUNDRY["Microsoft Foundry<br/>account + project<br/>text-embedding-3-small"]
         SEARCH["Azure AI Search<br/>index"]
     end
 
@@ -29,8 +29,9 @@ flowchart LR
     EG -->|event| Q
     Q -->|queue trigger| FUNC
     FUNC -->|"1. parse"| DI
-    FUNC -->|"2. embed"| AOAI
+    FUNC -->|"2. embed"| FOUNDRY
     FUNC -->|"3. index"| SEARCH
+    FOUNDRY <-->|"managed identity + RBAC"| SEARCH
 
     HTTP["HTTP clients"] -.->|"BatchStartProcessing / AddURLEmbeddings"| FUNC
     SEARCH -.->|"WebApiSkill: combine_pages_and_chunknos"| FUNC
@@ -52,7 +53,8 @@ The service supports two embedding modes (selected by the `AZURE_SEARCH_USE_INTE
    - `BlobDeleted` → remove the corresponding documents from the AI Search index.
 5. **Parse** — `EmbedderFactory` returns a `PushEmbedder`, whose `embed_file()` calls the document-loading layer. The configured loading strategy (`layout`, `read`, or `contract`) invokes **Azure AI Document Intelligence** to extract page text, structure, and (for contracts) entities.
 6. **Chunk** — Extracted pages are split into overlapping chunks by the document-chunking layer.
-7. **Embed** — Each chunk is embedded via **Azure OpenAI** (`text-embedding-3-small`, 1536 dims).
+7. **Embed** — Each chunk is embedded through the Azure OpenAI API on the
+   **Microsoft Foundry account** (`text-embedding-3-small`, 1536 dims).
 8. **Index** — Chunks + vectors are uploaded to **Azure AI Search**. Contract documents are routed to the separate contract index (`AZURE_SEARCH_CONTRACT_INDEX`).
 9. **Mark** — The source blob is stamped with `embeddings_added=true` metadata as an idempotency marker.
 
@@ -71,7 +73,7 @@ The service supports two embedding modes (selected by the `AZURE_SEARCH_USE_INTE
 
 | Mode | Selected by | Who embeds | Notes |
 | --- | --- | --- | --- |
-| **Push** (default) | `AZURE_SEARCH_USE_INTEGRATED_VECTORIZATION=false` | The Function App (`PushEmbedder` → Azure OpenAI) | Full control over parsing/chunking/embedding in code. |
+| **Push** (default) | `AZURE_SEARCH_USE_INTEGRATED_VECTORIZATION=false` | The Function App (`PushEmbedder` → Microsoft Foundry) | Full control over parsing/chunking/embedding in code. |
 | **Integrated Vectorization** | `AZURE_SEARCH_USE_INTEGRATED_VECTORIZATION=true` | The AI Search indexer/skillset | The `combine_pages_and_chunknos` HTTP function is invoked by an AI Search **WebApiSkill** to zip page text with chunk numbers. |
 
 ## Solution Components
@@ -102,11 +104,12 @@ Supporting utility layers (under [src/utilities/](src/utilities/)):
 | **Event Grid System Topic** | Emits blob lifecycle events and routes them to the processing queue. |
 | **Function App + App Service Plan** (Linux Flex Consumption, FC1, Python 3.11) | Runs the ingestion code with a system-assigned managed identity. |
 | **Azure AI Document Intelligence** (`FormRecognizer`) | Parses documents (`prebuilt-read` / `prebuilt-layout` / `prebuilt-contract`). |
-| **Azure OpenAI** + `text-embedding-3-small` deployment | Generates 1536-dim embeddings in push mode. |
-| **Azure AI Search** | Stores chunks and vectors; serves the document and contract indexes. |
+| **Microsoft Foundry account** (`AIServices`) + `text-embedding-3-small` deployment | Hosts the Azure OpenAI-compatible embedding endpoint and generates 1536-dim embeddings. |
+| **Microsoft Foundry project** | Provides the project boundary for future Foundry development and has a system-assigned managed identity. Search integration uses the parent Foundry account identity, as required by the service connection model. |
+| **Azure AI Search** | Stores chunks and vectors; serves the document and contract indexes. Its managed identity can call the Foundry embedding endpoint. |
 | **Key Vault** (RBAC mode) | Secrets backing Function App app settings. |
 | **Log Analytics + Application Insights** | Telemetry, logs, and monitoring for the Function App. |
-| **Role assignments** | Least-privilege RBAC granting the Function App's managed identity access to Storage, Search, Document Intelligence, OpenAI, and Key Vault (managed-identity-first per DEC-005). |
+| **Role assignments** | Least-privilege RBAC for the Function App plus bidirectional managed-identity trust between the Foundry account and AI Search (managed-identity-first per DEC-005). |
 
 The resource group and all resources that support Azure tags receive the template's default tags and any custom tags supplied through the `tags` parameter. Child resources that do not support tags, such as blob containers, queues, and role assignments, are not tagged.
 
@@ -137,7 +140,7 @@ When using `DOCUMENT_LOADING_STRATEGY=contract`, documents are analyzed with the
 
 ## Status
 
-> **Spec 0002 / Bicep MVP** -- the full ingestion pipeline is ported: the queue-triggered worker parses, chunks, embeds, and indexes documents end-to-end, the HTTP endpoints (`BatchStartProcessing`, `AddURLEmbeddings`, `combine_pages_and_chunknos`) are wired up, and the Bicep modules provision the complete Azure footprint (Storage, Event Grid, Function App, Document Intelligence, Azure OpenAI, AI Search, Key Vault, and monitoring).
+> **Spec 0004 / Foundry integration** -- the full ingestion pipeline is ported and the Bicep modules provision the complete Azure footprint (Storage, Event Grid, Function App, Document Intelligence, a Microsoft Foundry account and project, the Foundry-hosted embedding deployment, AI Search, Key Vault, and monitoring). Foundry and Search use system-assigned managed identities with least-privilege cross-service RBAC.
 
 > **First time in this repo?** Read [HANDOFF.md](HANDOFF.md) before doing anything else. It walks through `poetry install`, lockfile generation, local verification, and picking the next spec.
 
@@ -203,7 +206,7 @@ variables and virtual-environment PATH before continuing.
   `Microsoft.CognitiveServices`, `Microsoft.Search`, `Microsoft.KeyVault`,
   `Microsoft.Insights`, and `Microsoft.OperationalInsights`.
 - Confirm your target region is allowed by organizational policy and supports
-  Flex Consumption, AI Search, Document Intelligence, and the Azure OpenAI
+  Flex Consumption, AI Search, Document Intelligence, and the Microsoft Foundry
   `text-embedding-3-small` model, version `1`, with **GlobalStandard capacity 30**.
   Model availability and quota vary by subscription and region. East US 2 is
   an option only if these checks pass; no region is guaranteed to work.
