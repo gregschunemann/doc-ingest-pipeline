@@ -19,7 +19,7 @@ import azure.functions as func
 from utilities.helpers.azure_blob_storage_client import AzureBlobStorageClient
 from utilities.helpers.embedders.embedder_factory import EmbedderFactory
 from utilities.helpers.env_helper import EnvHelper
-from utilities.search.search import Search
+from utilities.search.azure_search_handler import AzureSearchHandler
 
 bp_batch_push_results = func.Blueprint()
 logger = logging.getLogger(__name__)
@@ -46,16 +46,16 @@ def _get_file_name_from_message(message_body) -> str:
 )
 def batch_push_results(msg: func.QueueMessage) -> None:
     message_body = json.loads(msg.get_body().decode("utf-8"))
-    logger.info("Process Document Event queue function triggered: %s", message_body)
 
     event_type = message_body.get("eventType", "")
+    logger.info("Process Document Event queue function triggered: %s", event_type)
     # Empty event_type kept for backwards compatibility with the legacy
     # BatchStartProcessing payload shape (no Event Grid envelope).
     if event_type in ("", "Microsoft.Storage.BlobCreated"):
-        logger.info("Handling 'Blob Created' event with message body: %s", message_body)
+        logger.info("Handling 'Blob Created' event")
         _process_document_created_event(message_body)
     elif event_type == "Microsoft.Storage.BlobDeleted":
-        logger.info("Handling 'Blob Deleted' event with message body: %s", message_body)
+        logger.info("Handling 'Blob Deleted' event")
         _process_document_deleted_event(message_body)
     else:
         logger.exception("Received an unrecognized event type: %s", event_type)
@@ -74,7 +74,31 @@ def _process_document_created_event(message_body) -> None:
 
 def _process_document_deleted_event(message_body) -> None:
     env_helper: EnvHelper = EnvHelper()
-    search_handler = Search.get_search_handler(env_helper)
+    data = message_body.get("data")
+    blob_url = data.get("url") if isinstance(data, dict) else None
+    if not isinstance(blob_url, str):
+        raise ValueError("Invalid blob deletion event URL")
 
-    blob_url = message_body.get("data", {}).get("url", "")
+    endpoint = urlparse(env_helper.AZURE_STORAGE_ACCOUNT_ENDPOINT)
+    blob = urlparse(blob_url)
+    container = env_helper.AZURE_BLOB_CONTAINER_NAME
+    prefix = f"{endpoint.path.rstrip('/')}/{container}/"
+    if (
+        not endpoint.scheme
+        or not endpoint.netloc
+        or not container
+        or blob.scheme != endpoint.scheme
+        or blob.netloc != endpoint.netloc
+        or blob.query
+        or blob.fragment
+        or not blob.path.startswith(prefix)
+        or len(blob.path) <= len(prefix)
+    ):
+        raise ValueError("Invalid blob deletion event URL")
+
+    search_handler = AzureSearchHandler(
+        env_helper,
+        create_if_missing=False,
+        index_name=env_helper.AZURE_SEARCH_CONTRACT_INDEX,
+    )
     search_handler.delete_from_index(blob_url)

@@ -12,11 +12,16 @@ class DocumentChunking:
         pass
 
     def chunk(
-        self, documents: List[SourceDocument], chunking: ChunkingSettings
+        self,
+        documents: List[SourceDocument],
+        chunking: ChunkingSettings,
+        generation: str | None = None,
     ) -> List[SourceDocument]:
         chunker = get_document_chunker(chunking.chunking_strategy.value)
         if chunker is None:
             raise Exception(
                 f"Unknown chunking strategy: {chunking.chunking_strategy.value}"
             )
-        return chunker.chunk(documents, chunking)
+        if generation is None:
+            return chunker.chunk(documents, chunking)
+        return chunker.chunk(documents, chunking, generation=generation)

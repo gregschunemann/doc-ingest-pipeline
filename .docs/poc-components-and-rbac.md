@@ -23,7 +23,7 @@ All resources are created in one resource group (`rg-<environmentName>`) in a si
 | - | --------- | ------------------------------ | -------------- |
 | 1 | **Resource Group** | Subscription-scoped deployment creates `rg-<env>`. | Container and RBAC boundary for everything below. |
 | 2 | **Storage Account** | Standard_LRS, TLS 1.2, public blob access off, shared-key access currently **enabled**. | Holds the `documents` container (uploads), the `app-package` container (Function deployment package), the `doc-processing` and `doc-processing-poison` queues, and the Function runtime state (`AzureWebJobsStorage`, identity-based). |
-| 3 | **Event Grid system topic and subscription** | Source is the storage account. Delivers `BlobCreated` only to the `doc-processing` queue. Up to 30 delivery attempts. | Turns an upload into a queue message. Deletions are not propagated automatically. |
+| 3 | **Event Grid system topic and subscription** | Source is the storage account. Routes `BlobCreated` and `BlobDeleted` from `documents` to the `doc-processing` queue. Up to 30 delivery attempts. | Turns blob creation and deletion into queue messages. |
 | 4 | **Function App and App Service Plan** | Linux Flex Consumption (FC1), Python 3.11, 2 GB instances, max 100 instances, system-assigned managed identity, HTTPS only, FTPS off. | Runs the ingestion code. Details in section 3. |
 | 5 | **Azure AI Document Intelligence** | `FormRecognizer`, S0, custom subdomain, public network, local (key) auth enabled. | Parses documents with `prebuilt-layout` (general), `prebuilt-read` (text only), or `prebuilt-contract` (contract entities). Default strategy in the template is `contract`. |
 | 6 | **Microsoft Foundry account and project**, plus `text-embedding-3-small` deployment | `AIServices` S0 account with project management enabled, stable child project, system-assigned identities, model version 1, GlobalStandard capacity 30, 1536 dimensions, public network, local auth enabled. | Generates embeddings for each chunk and provides a Foundry project boundary. AI Search connects with managed identity through the parent Foundry account identity. |
@@ -36,7 +36,7 @@ All resources are created in one resource group (`rg-<environmentName>`) in a si
 
 | Function | Trigger | Auth | Purpose |
 | -------- | ------- | ---- | ------- |
-| `batch_push_results` | Queue `doc-processing` | n/a (identity) | Core pipeline: parse, chunk, embed, index. On success stamps blob metadata `embeddings_added=true`. Handles `BlobCreated`, and `BlobDeleted` if that event is ever routed. |
+| `batch_push_results` | Queue `doc-processing` | n/a (identity) | Core pipeline: parse, chunk, embed, index. On success stamps blob metadata `embeddings_added=true`. `BlobDeleted` removes matching contract-index chunks. |
 | `batch_start_processing` | HTTP POST `/api/BatchStartProcessing` | Function key | Re-enqueues **every** blob in the container, so it is a full re-index and incurs cost. In integrated-vectorization mode it runs the Search indexer instead. |
 | `add_url_embeddings` | HTTP POST `/api/AddURLEmbeddings` | Function key | Ingests a web URL. Push mode embeds inline. Integrated-vectorization mode uploads the text to Blob. |
 | `combine_pages_and_chunknos` | HTTP | **Anonymous** | Helper for the Search WebApiSkill, used only in integrated-vectorization mode. |
@@ -154,7 +154,7 @@ RBAC propagation can take several minutes after assignment. Plan for this during
 7. **Integrated vectorization mode.** The template grants the Search identity `Cognitive Services OpenAI User` on Foundry. A Search indexer that reads Blob Storage with managed identity also needs `Storage Blob Data Reader`, which is not included in this Foundry/Search integration change. Stay in push mode unless the complete indexer identity path is configured.
 8. **Key Vault purge protection.** It is on, so a deleted vault name stays reserved for the retention period. This matters if the POC is torn down and recreated with the same name.
 9. **Project identity scope.** The Foundry project identity is enabled and exported, but intentionally receives no Search role because Foundry project connections authorize with the parent Foundry account identity.
-10. **Deletion handling.** Only `BlobCreated` events are routed. Deleting a source blob does not remove its chunks from the index.
+10. **Deletion handling.** The template routes `BlobDeleted` events to remove matching contract-index chunks. Wait for processing to finish before deleting or recreating a blob with the same name; delayed or duplicate events and in-flight writes are not generation-fenced. Percent-encoded blob URLs fail closed and need manual index reconciliation. Existing orphaned chunks require separate reconciliation.
 
 ## 7. Quick reference: minimum role set for the POC
 

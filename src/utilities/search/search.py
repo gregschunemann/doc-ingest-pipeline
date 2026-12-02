@@ -12,10 +12,12 @@ from ..helpers.env_helper import EnvHelper
 
 class Search:
     @staticmethod
-    def get_search_handler(env_helper: EnvHelper) -> SearchHandlerBase:
+    def get_search_handler(
+        env_helper: EnvHelper, create_if_missing: bool = True
+    ) -> SearchHandlerBase:
         if env_helper.AZURE_SEARCH_USE_INTEGRATED_VECTORIZATION:
             return IntegratedVectorizationSearchHandler(env_helper)
-        return AzureSearchHandler(env_helper)
+        return AzureSearchHandler(env_helper, create_if_missing=create_if_missing)
 
     @staticmethod
     def get_source_documents(

@@ -10,7 +10,10 @@ class FixedSizeOverlapDocumentChunking(DocumentChunkingBase):
         pass
 
     def chunk(
-        self, documents: List[SourceDocument], chunking: ChunkingSettings
+        self,
+        documents: List[SourceDocument],
+        chunking: ChunkingSettings,
+        generation: str | None = None,
     ) -> List[SourceDocument]:
         full_document_content = "".join(
             list(map(lambda document: document.content, documents))
@@ -30,6 +33,7 @@ class FixedSizeOverlapDocumentChunking(DocumentChunkingBase):
                     document_url=document_url,
                     metadata={"offset": chunk_offset},
                     idx=idx,
+                    generation=generation,
                 )
             )
             chunk_offset += len(chunked_content)

@@ -70,12 +70,12 @@ class IntegratedVectorizationSearchHandler(SearchHandlerBase):
     def search_by_blob_url(self, blob_url: str):
         logging.info(f"Searching by blob URL: {blob_url}.")
         if self._check_index_exists():
-            title = blob_url.split(f"{self.env_helper.AZURE_BLOB_CONTAINER_NAME}/")[1]
+            escaped_url = blob_url.replace("'", "''")
             return self.search_client.search(
                 "*",
                 select="id, chunk_id, title",
                 include_total_count=True,
-                filter=f"title eq '{title}'",
+                filter=f"source eq '{escaped_url}'",
             )
 
     def delete_files(self, files):
@@ -87,7 +87,7 @@ class IntegratedVectorizationSearchHandler(SearchHandlerBase):
             files_to_delete.append(filename)
             ids_to_delete += [{"chunk_id": id} for id in ids]
 
-        self.search_client.delete_documents(ids_to_delete)
+        self._delete_documents(ids_to_delete)
 
         logging.info(f"Deleted files: {', '.join(files_to_delete)}.")
         return ", ".join(files_to_delete)

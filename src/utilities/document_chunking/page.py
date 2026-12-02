@@ -10,7 +10,10 @@ class PageDocumentChunking(DocumentChunkingBase):
         pass
 
     def chunk(
-        self, documents: List[SourceDocument], chunking: ChunkingSettings
+        self,
+        documents: List[SourceDocument],
+        chunking: ChunkingSettings,
+        generation: str | None = None,
     ) -> List[SourceDocument]:
         document_url = documents[0].source
         splitter = MarkdownTextSplitter.from_tiktoken_encoder(
@@ -28,7 +31,8 @@ class PageDocumentChunking(DocumentChunkingBase):
                             "offset": document.offset,
                             "page_number": document.page_number,
                         },
-                        idx=idx,
+                        idx=len(documents_chunked) if generation is not None else idx,
+                        generation=generation,
                     )
                 )
         return documents_chunked

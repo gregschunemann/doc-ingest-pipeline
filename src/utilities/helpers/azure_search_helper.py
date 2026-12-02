@@ -75,6 +75,13 @@ class AzureSearchHelper:
         self.create_index()
         return self.search_client
 
+    def get_existing_search_client(self, index_name: str) -> SearchClient:
+        return SearchClient(
+            endpoint=self.env_helper.AZURE_SEARCH_SERVICE,
+            index_name=index_name,
+            credential=self._search_credential(),
+        )
+
     def get_contract_search_client(self) -> SearchClient:
         """Get a search client for the contract index, creating the index if needed."""
         self.create_contract_index()
@@ -101,7 +108,12 @@ class AzureSearchHelper:
             )
         return AzureSearchHelper._image_search_dimension
 
-    def create_index(self):
+    def create_index(self, include_generation: bool = False):
+        if include_generation and not self._index_not_exists(
+            self.env_helper.AZURE_SEARCH_INDEX
+        ):
+            self._validate_generation_schema(self.env_helper.AZURE_SEARCH_INDEX)
+            return
         fields = [
             SimpleField(
                 name=self.env_helper.AZURE_SEARCH_FIELDS_ID,
@@ -146,6 +158,14 @@ class AzureSearchHelper:
                 filterable=True,
             ),
         ]
+        if include_generation:
+            fields.append(
+                SimpleField(
+                    name="source_generation",
+                    type=SearchFieldDataType.String,
+                    filterable=True,
+                )
+            )
         if self.env_helper.AZURE_SEARCH_USE_INTEGRATED_VECTORIZATION:
             logger.info("Adding 'text' field for integrated vectorization.")
             fields.append(
@@ -233,13 +253,27 @@ class AzureSearchHelper:
                 f"Creating or updating index {self.env_helper.AZURE_SEARCH_INDEX}"
             )
             self.search_index_client.create_index(index)
+        elif include_generation:
+            self._validate_generation_schema(self.env_helper.AZURE_SEARCH_INDEX)
+
+    def _validate_generation_schema(self, index_name: str):
+        index = self.search_index_client.get_index(index_name)
+        if not any(
+            field.name == "source_generation"
+            and field.type == SearchFieldDataType.String
+            and field.filterable is True
+            for field in index.fields
+        ):
+            raise ValueError(
+                "Existing index lacks a filterable source_generation field"
+            )
 
     def _index_not_exists(self, index_name: str) -> bool:
         return index_name not in [
             name for name in self.search_index_client.list_index_names()
         ]
 
-    def create_contract_index(self):
+    def create_contract_index(self, include_generation: bool = False):
         """
         Create an Azure AI Search index specifically for contracts.
 
@@ -247,6 +281,13 @@ class AzureSearchHelper:
         prebuilt-contract model, including parties, contract type, dates,
         clauses, monetary amounts, and addresses.
         """
+        if include_generation and not self._index_not_exists(
+            self.env_helper.AZURE_SEARCH_CONTRACT_INDEX
+        ):
+            self._validate_generation_schema(
+                self.env_helper.AZURE_SEARCH_CONTRACT_INDEX
+            )
+            return
         fields = [
             SimpleField(
                 name=self.env_helper.AZURE_SEARCH_FIELDS_ID,
@@ -329,6 +370,14 @@ class AzureSearchHelper:
                 collection=True,
             ),
         ]
+        if include_generation:
+            fields.append(
+                SimpleField(
+                    name="source_generation",
+                    type=SearchFieldDataType.String,
+                    filterable=True,
+                )
+            )
 
         index = SearchIndex(
             name=self.env_helper.AZURE_SEARCH_CONTRACT_INDEX,
@@ -393,6 +442,10 @@ class AzureSearchHelper:
                 "Contract index %s created", self.env_helper.AZURE_SEARCH_CONTRACT_INDEX
             )
         else:
+            if include_generation:
+                self._validate_generation_schema(
+                    self.env_helper.AZURE_SEARCH_CONTRACT_INDEX
+                )
             logger.info(
                 "Contract index %s already exists",
                 self.env_helper.AZURE_SEARCH_CONTRACT_INDEX,

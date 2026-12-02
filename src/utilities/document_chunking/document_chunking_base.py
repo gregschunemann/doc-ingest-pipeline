@@ -11,6 +11,9 @@ class DocumentChunkingBase(ABC):
 
     @abstractmethod
     def chunk(
-        self, documents: List[SourceDocument], chunking: ChunkingSettings
+        self,
+        documents: List[SourceDocument],
+        chunking: ChunkingSettings,
+        generation: str | None = None,
     ) -> List[SourceDocument]:
         pass

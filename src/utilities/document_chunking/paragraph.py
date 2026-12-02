@@ -10,6 +10,9 @@ class ParagraphDocumentChunking(DocumentChunkingBase):
 
     # TO DO: Implement the following chunking strategies
     def chunk(
-        self, documents: List[SourceDocument], chunking: ChunkingSettings
+        self,
+        documents: List[SourceDocument],
+        chunking: ChunkingSettings,
+        generation: str | None = None,
     ) -> List[SourceDocument]:
         raise NotImplementedError("Paragraph chunking is not implemented yet")

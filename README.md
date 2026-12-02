@@ -46,11 +46,12 @@ The service supports two embedding modes (selected by the `AZURE_SEARCH_USE_INTE
 ### 1. Event-driven blob ingestion (primary path)
 
 1. **Upload** — A document is written to the `documents` container in Blob Storage.
-2. **Event** — Blob Storage emits a `Microsoft.Storage.BlobCreated` event to the Event Grid **system topic**. The deployed subscription listens only for creation events; automatic deletion propagation is not enabled.
+2. **Event** — Blob Storage emits `Microsoft.Storage.BlobCreated` and `Microsoft.Storage.BlobDeleted` events to the Event Grid **system topic**. The template routes both events from the `documents` container.
 3. **Enqueue** — The Event Grid subscription delivers the event to the `doc-processing` Storage Queue. Messages that fail repeatedly land in the `doc-processing-poison` queue.
 4. **Trigger** — The `doc-processing` queue trigger fires `batch_push_results`, which inspects `eventType`:
    - `BlobCreated` → process/create flow.
-   - `BlobDeleted` → remove the corresponding documents from the AI Search index.
+  - `BlobDeleted` → remove matching chunks from the contract index.
+  Wait for processing to finish before deleting or recreating a blob with the same name. Delayed or duplicate events and in-flight writes are not generation-fenced, so this is not a concurrency guarantee. Deletion events whose blob URL contains percent-encoded paths fail closed and require manual reconciliation of the matching index chunks.
 5. **Parse** — `EmbedderFactory` returns a `PushEmbedder`, whose `embed_file()` calls the document-loading layer. The configured loading strategy (`layout`, `read`, or `contract`) invokes **Azure AI Document Intelligence** to extract page text, structure, and (for contracts) entities.
 6. **Chunk** — Extracted pages are split into overlapping chunks by the document-chunking layer.
 7. **Embed** — Each chunk is embedded through the Azure OpenAI API on the

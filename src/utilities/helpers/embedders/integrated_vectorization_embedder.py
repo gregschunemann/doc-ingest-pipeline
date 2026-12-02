@@ -18,13 +18,13 @@ class IntegratedVectorizationEmbedder(EmbedderBase):
         logger.info("Initialized IntegratedVectorizationEmbedder.")
 
     def embed_file(self, source_url: str, file_name: str = None):
-        logger.info(
-            f"Starting embed_file for source_url: {source_url}, file_name: {file_name}."
-        )
+        logger.info("Starting embed_file for file_name: %s", file_name)
         self.process_using_integrated_vectorization(source_url=source_url)
 
     def process_using_integrated_vectorization(self, source_url: str):
-        logger.info(f"Starting integrated vectorization for source_url: {source_url}.")
+        logger.info(
+            "Starting integrated vectorization (source supplied: %s)", bool(source_url)
+        )
         config = ConfigHelper.get_active_config_or_default()
         try:
             search_datasource = AzureSearchDatasource(self.env_helper)
@@ -42,9 +42,9 @@ class IntegratedVectorizationEmbedder(EmbedderBase):
             )
             logger.info("Integrated vectorization process completed successfully.")
             return indexer_result
-        except Exception as e:
-            logger.error(f"Error processing {source_url}: {e}")
-            raise e
+        except Exception:
+            logger.error("Error processing source")
+            raise
 
     def reprocess_all(self):
         logger.info("Starting reprocess_all operation.")

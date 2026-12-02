@@ -17,6 +17,7 @@ class SourceDocument:
         page_number: Optional[int] = None,
         chunk_id: Optional[str] = None,
         contract_metadata: Optional[dict] = None,
+        source_generation: Optional[str] = None,
     ):
         self.id = id
         self.content = content
@@ -26,6 +27,7 @@ class SourceDocument:
         self.offset = offset
         self.page_number = page_number
         self.chunk_id = chunk_id
+        self.source_generation = source_generation
         # Document-level contract entities (parties, dates, clauses, etc.) extracted
         # by the prebuilt-contract model. None for non-contract documents.
         self.contract_metadata = contract_metadata
@@ -44,6 +46,7 @@ class SourceDocument:
                 and self.offset == other.offset
                 and self.page_number == other.page_number
                 and self.chunk_id == other.chunk_id
+                and self.source_generation == other.source_generation
             )
         return False
 
@@ -57,14 +60,15 @@ class SourceDocument:
     @classmethod
     def from_dict(cls, dict_obj):
         return cls(
-            dict_obj["id"],
-            dict_obj["content"],
-            dict_obj["source"],
-            dict_obj["title"],
-            dict_obj["chunk"],
-            dict_obj["offset"],
-            dict_obj["page_number"],
-            dict_obj["chunk_id"],
+            id=dict_obj["id"],
+            content=dict_obj["content"],
+            source=dict_obj["source"],
+            title=dict_obj["title"],
+            chunk=dict_obj["chunk"],
+            offset=dict_obj["offset"],
+            page_number=dict_obj["page_number"],
+            chunk_id=dict_obj["chunk_id"],
+            source_generation=dict_obj.get("source_generation"),
         )
 
     @classmethod
@@ -74,11 +78,45 @@ class SourceDocument:
         metadata: dict,
         document_url: Optional[str],
         idx: Optional[int],
+        generation: Optional[str] = None,
     ) -> "SourceDocument":
+        """Optionally scope the ID by generation and a document-wide chunk index.
+
+        Generation-scoped IDs do not fence stale writes or validate blob versions.
+        """
+        if generation is not None and not isinstance(document_url, str):
+            raise ValueError("Generation-scoped chunks require an absolute URL")
         parsed_url = urlparse(document_url)
+        if generation is not None and (
+            parsed_url.scheme not in ("http", "https")
+            or not parsed_url.netloc
+            or parsed_url.username is not None
+            or parsed_url.password is not None
+            or not parsed_url.path
+            or parsed_url.path == "/"
+        ):
+            raise ValueError("Generation-scoped chunks require an absolute URL")
         file_url = parsed_url.scheme + "://" + parsed_url.netloc + parsed_url.path
         filename = parsed_url.path
-        hash_key = hashlib.sha1(f"{file_url}_{idx}".encode("utf-8")).hexdigest()
+        if generation is None:
+            hash_key = hashlib.sha1(f"{file_url}_{idx}".encode("utf-8")).hexdigest()
+        else:
+            if not isinstance(generation, str) or not generation.strip():
+                raise ValueError("Generation must be a non-empty string")
+            if "id" in metadata:
+                raise ValueError("An explicit ID cannot be combined with a generation")
+            if not isinstance(idx, int) or isinstance(idx, bool) or idx < 0:
+                raise ValueError(
+                    "Generation-scoped chunks require a non-negative index"
+                )
+            if "chunk" in metadata and (
+                type(metadata["chunk"]) is not int or metadata["chunk"] != idx
+            ):
+                raise ValueError("Chunk metadata must match the generation index")
+            identity = json.dumps(
+                [file_url, generation, idx], ensure_ascii=True, separators=(",", ":")
+            )
+            hash_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         hash_key = f"doc_{hash_key}"
         sas_placeholder = (
             "_SAS_TOKEN_PLACEHOLDER_"
@@ -86,15 +124,23 @@ class SourceDocument:
             and parsed_url.netloc.endswith(".blob.core.windows.net")
             else ""
         )
+        expected_source = f"{file_url}{sas_placeholder}"
+        if (
+            generation is not None
+            and "source" in metadata
+            and metadata["source"] != expected_source
+        ):
+            raise ValueError("Source metadata must match the generation source")
         return cls(
             id=metadata.get("id", hash_key),
             content=content,
-            source=metadata.get("source", f"{file_url}{sas_placeholder}"),
+            source=metadata.get("source", expected_source),
             title=metadata.get("title", filename),
             chunk=metadata.get("chunk", idx),
             offset=metadata.get("offset"),
             page_number=metadata.get("page_number"),
             chunk_id=metadata.get("chunk_id"),
+            source_generation=generation,
         )
 
     def get_filename(self, include_path=False):
@@ -119,7 +165,7 @@ class SourceDocument:
 class SourceDocumentEncoder(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, SourceDocument):
-            return {
+            data = {
                 "id": obj.id,
                 "content": obj.content,
                 "source": obj.source,
@@ -129,6 +175,9 @@ class SourceDocumentEncoder(json.JSONEncoder):
                 "page_number": obj.page_number,
                 "chunk_id": obj.chunk_id,
             }
+            if obj.source_generation is not None:
+                data["source_generation"] = obj.source_generation
+            return data
         return super().default(obj)
 
 
@@ -144,4 +193,5 @@ class SourceDocumentDecoder(json.JSONDecoder):
             offset=obj["offset"],
             page_number=obj["page_number"],
             chunk_id=obj["chunk_id"],
+            source_generation=obj.get("source_generation"),
         )

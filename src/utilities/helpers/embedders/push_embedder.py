@@ -44,7 +44,7 @@ class PushEmbedder(EmbedderBase):
         logger.info("Document processors loaded")
 
     def embed_file(self, source_url: str, file_name: str):
-        logger.info(f"Embedding file: {file_name} from URL: {source_url}")
+        logger.info("Embedding file: %s", file_name)
         file_extension = file_name.split(".")[-1].lower()
         embedding_config = self.embedding_configs.get(file_extension)
         self.__embed(
@@ -68,7 +68,7 @@ class PushEmbedder(EmbedderBase):
             and file_extension
             in self.config.get_advanced_image_processing_image_types()
         ):
-            logger.info(f"Using advanced image processing for: {source_url}")
+            logger.info("Using advanced image processing")
             caption = self.__generate_image_caption(source_url)
             caption_vector = self.llm_helper.generate_embeddings(caption)
 
@@ -79,7 +79,7 @@ class PushEmbedder(EmbedderBase):
                 )
             )
         else:
-            logger.info(f"Loading documents from source: {source_url}")
+            logger.info("Loading documents from source")
             documents: List[SourceDocument] = self.document_loading.load(
                 source_url, embedding_config.loading
             )
@@ -134,7 +134,7 @@ class PushEmbedder(EmbedderBase):
         parsed_url = urlparse(image_path)
         if parsed_url.scheme in ("http", "https"):
             # Download the image from the URL
-            logger.info(f"Downloading image from URL: {image_path}")
+            logger.info("Downloading image from URL")
             with urllib.request.urlopen(image_path) as response:
                 image_data = response.read()
             base64_encoded_data = base64.b64encode(image_data).decode("utf-8")
@@ -148,7 +148,7 @@ class PushEmbedder(EmbedderBase):
         return f"data:{mime_type};base64,{base64_encoded_data}"
 
     def __generate_image_caption(self, source_url):
-        logger.info(f"Generating image caption for URL: {source_url}")
+        logger.info("Generating image caption")
         model = self.env_helper.AZURE_OPENAI_VISION_MODEL
         caption_system_message = """You are an assistant that generates rich descriptions of images.
 You need to be accurate in the information you extract and detailed in the descriptons you generate.
@@ -194,6 +194,8 @@ If the image is mostly text, use OCR to extract the text as it is displayed in t
             "page_number": document.page_number,
             "chunk_id": document.chunk_id,
         }
+        if document.source_generation is not None:
+            metadata["source_generation"] = document.source_generation
         search_document = {
             self.env_helper.AZURE_SEARCH_FIELDS_ID: document.id,
             self.env_helper.AZURE_SEARCH_CONTENT_COLUMN: document.content,
@@ -204,6 +206,8 @@ If the image is mostly text, use OCR to extract the text as it is displayed in t
             self.env_helper.AZURE_SEARCH_CHUNK_COLUMN: document.chunk,
             self.env_helper.AZURE_SEARCH_OFFSET_COLUMN: document.offset,
         }
+        if document.source_generation is not None:
+            search_document["source_generation"] = document.source_generation
 
         # Denormalize document-level contract entities onto every chunk so they are
         # filterable/retrievable. Collection fields must never be None.
@@ -235,7 +239,7 @@ If the image is mostly text, use OCR to extract the text as it is displayed in t
         content: str,
         content_vector: List[float],
     ):
-        logger.info(f"Creating image document for source URL: {source_url}")
+        logger.info("Creating image document")
         parsed_url = urlparse(source_url)
 
         file_url = parsed_url.scheme + "://" + parsed_url.netloc + parsed_url.path

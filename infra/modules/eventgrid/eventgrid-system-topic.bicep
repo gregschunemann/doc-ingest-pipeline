@@ -10,7 +10,7 @@
 
   MVP scope per spec-0003:
   - System topic for storage account
-  - Event subscription triggering on BlobCreated events in 'documents' container
+  - Event subscription triggering on BlobCreated and BlobDeleted events in 'documents' container
   - Delivery to 'doc-processing' storage queue
   - Simplified from parent's AVM module approach
 */
@@ -62,6 +62,7 @@ resource eventSubscription 'Microsoft.EventGrid/systemTopics/eventSubscriptions@
     filter: {
       includedEventTypes: [
         'Microsoft.Storage.BlobCreated'
+        'Microsoft.Storage.BlobDeleted'
       ]
       enableAdvancedFilteringOnArrays: true
       subjectBeginsWith: '/blobServices/default/containers/${blobContainerName}/'

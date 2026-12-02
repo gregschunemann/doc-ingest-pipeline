@@ -34,6 +34,15 @@ class SearchHandlerBase(ABC):
         files_to_delete = self.output_results(documents)
         self.delete_files(files_to_delete)
 
+    def _delete_documents(self, documents: list[dict]) -> None:
+        for offset in range(0, len(documents), 1000):
+            batch = documents[offset : offset + 1000]
+            results = self.search_client.delete_documents(batch)
+            if len(results) != len(batch) or any(
+                not result.succeeded for result in results
+            ):
+                raise RuntimeError("Search failed to delete one or more documents")
+
     @abstractmethod
     def create_search_client(self) -> SearchClient:
         pass
