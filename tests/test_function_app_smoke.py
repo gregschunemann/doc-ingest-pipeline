@@ -22,6 +22,364 @@ from types import SimpleNamespace
 import pytest  # noqa: F401 - kept for future raises-style assertions
 
 
+def test_embedding_retry_honors_long_server_delay(mocker):
+    import httpx
+    import openai
+    from src.utilities.helpers.llm_helper import LLMHelper
+
+    helper = LLMHelper.__new__(LLMHelper)
+    helper.env_helper = SimpleNamespace(
+        AZURE_SEARCH_DIMENSIONS="1536", AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS=0
+    )
+    helper.embedding_model = "text-embedding-3-small"
+    helper.openai_client = mocker.Mock()
+    helper.openai_client.with_options.return_value = helper.openai_client
+    response = httpx.Response(
+        429,
+        request=httpx.Request("POST", "https://example.test/embeddings"),
+        headers={"retry-after-ms": "61000"},
+    )
+    helper.openai_client.embeddings.with_raw_response.create.side_effect = [
+        openai.RateLimitError("rate limited", response=response, body=None),
+        SimpleNamespace(
+            headers={},
+            parse=lambda: SimpleNamespace(data=[SimpleNamespace(embedding=[0.1, 0.2])]),
+        ),
+    ]
+    sleep = mocker.patch("time.sleep")
+    mocker.patch("time.monotonic", return_value=0)
+
+    assert helper.generate_embeddings("text") == [0.1, 0.2]
+    sleep.assert_called_once_with(61.0)
+    assert helper.openai_client.embeddings.with_raw_response.create.call_count == 2
+    helper.openai_client.with_options.assert_called_with(max_retries=0, timeout=30.0)
+
+
+def test_embedding_paces_successive_requests(mocker):
+    from src.utilities.helpers import llm_helper
+
+    clock = SimpleNamespace(now=0.0, delays=[])
+
+    def sleep(delay):
+        clock.delays.append(delay)
+        clock.now += delay
+
+    mocker.patch.object(
+        llm_helper,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep),
+    )
+    helper = llm_helper.LLMHelper.__new__(llm_helper.LLMHelper)
+    helper.env_helper = SimpleNamespace(
+        AZURE_SEARCH_DIMENSIONS="1536", AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS=1
+    )
+    helper.embedding_model = "text-embedding-3-small"
+    helper.openai_client = mocker.Mock()
+    helper.openai_client.with_options.return_value = helper.openai_client
+    helper.openai_client.embeddings.with_raw_response.create.return_value = (
+        SimpleNamespace(
+            headers={},
+            parse=lambda: SimpleNamespace(data=[SimpleNamespace(embedding=[0.1])]),
+        )
+    )
+
+    assert helper.generate_embeddings("first") == [0.1]
+    assert helper.generate_embeddings("second") == [0.1]
+    assert clock.delays == [1.0]
+
+
+@pytest.mark.parametrize(
+    "status,header,expected_attempts",
+    [
+        (400, None, 1),
+        (404, None, 1),
+        (408, None, 3),
+        (409, None, 3),
+        (429, "false", 1),
+        (429, None, 3),
+        (500, None, 3),
+    ],
+)
+def test_embedding_retry_is_bounded_and_respects_failures(
+    status, header, expected_attempts, mocker
+):
+    import httpx
+    import openai
+    from src.utilities.helpers.llm_helper import LLMHelper
+
+    helper = LLMHelper.__new__(LLMHelper)
+    helper.env_helper = SimpleNamespace(
+        AZURE_SEARCH_DIMENSIONS="1536",
+        AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS=0,
+        AZURE_OPENAI_EMBEDDING_RETRY_MAX_ATTEMPTS=3,
+    )
+    helper.embedding_model = "text-embedding-3-small"
+    helper.openai_client = mocker.Mock()
+    helper.openai_client.with_options.return_value = helper.openai_client
+    headers = {"x-should-retry": header} if header else {}
+    response = httpx.Response(
+        status,
+        request=httpx.Request("POST", "https://example.test/embeddings"),
+        headers=headers,
+    )
+    error = openai.APIStatusError("failure", response=response, body=None)
+    helper.openai_client.embeddings.with_raw_response.create.side_effect = error
+    mocker.patch("time.sleep")
+    mocker.patch("time.monotonic", return_value=0)
+
+    with pytest.raises(openai.APIStatusError):
+        helper.generate_embeddings("text")
+    assert (
+        helper.openai_client.embeddings.with_raw_response.create.call_count
+        == expected_attempts
+    )
+
+
+@pytest.mark.parametrize(
+    "headers,expected",
+    [
+        ({"retry-after-ms": "1234"}, 1.234),
+        ({"retry-after-ms": "bad", "retry-after": "3"}, 3.0),
+        ({"retry-after-ms": "nan"}, None),
+        ({"retry-after": "-1"}, None),
+    ],
+)
+def test_embedding_retry_after_parsing(headers, expected):
+    from src.utilities.helpers.llm_helper import _retry_after_seconds
+
+    assert _retry_after_seconds(headers) == expected
+
+
+def test_embedding_retry_after_http_date():
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from src.utilities.helpers.llm_helper import _retry_after_seconds
+
+    retry_at = datetime.now(timezone.utc) + timedelta(seconds=30)
+    delay = _retry_after_seconds({"retry-after": format_datetime(retry_at)})
+
+    assert 28 <= delay <= 30
+
+
+def test_embedding_retry_does_not_shorten_server_delay(mocker):
+    import httpx
+    import openai
+    from src.utilities.helpers.llm_helper import LLMHelper
+
+    helper = LLMHelper.__new__(LLMHelper)
+    helper.env_helper = SimpleNamespace(AZURE_SEARCH_DIMENSIONS="1536")
+    helper.embedding_model = "text-embedding-3-small"
+    helper.openai_client = mocker.Mock()
+    helper.openai_client.with_options.return_value = helper.openai_client
+    response = httpx.Response(
+        429,
+        request=httpx.Request("POST", "https://example.test/embeddings"),
+        headers={"retry-after-ms": "200000"},
+    )
+    helper.openai_client.embeddings.with_raw_response.create.side_effect = (
+        openai.RateLimitError("rate limited", response=response, body=None)
+    )
+    sleep = mocker.patch("time.sleep")
+    mocker.patch("time.monotonic", return_value=0)
+
+    with pytest.raises(openai.RateLimitError):
+        helper.generate_embeddings("text")
+
+    sleep.assert_not_called()
+    assert helper.openai_client.embeddings.with_raw_response.create.call_count == 1
+
+
+def test_embedding_retry_bounds_timeout_by_remaining_budget(mocker):
+    import httpx
+    import openai
+    from src.utilities.helpers import llm_helper
+
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(delay):
+        clock.now += delay
+
+    mocker.patch.object(
+        llm_helper, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    )
+    helper = llm_helper.LLMHelper.__new__(llm_helper.LLMHelper)
+    helper.env_helper = SimpleNamespace(
+        AZURE_SEARCH_DIMENSIONS="1536",
+        AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS=0,
+        AZURE_OPENAI_EMBEDDING_RETRY_BUDGET_SECONDS=3,
+    )
+    helper.embedding_model = "text-embedding-3-small"
+    helper.openai_client = mocker.Mock()
+    helper.openai_client.with_options.return_value = helper.openai_client
+    response = httpx.Response(
+        429,
+        request=httpx.Request("POST", "https://example.test/embeddings"),
+        headers={"retry-after": "2"},
+    )
+    helper.openai_client.embeddings.with_raw_response.create.side_effect = [
+        openai.RateLimitError("rate limited", response=response, body=None),
+        SimpleNamespace(
+            headers={},
+            parse=lambda: SimpleNamespace(data=[SimpleNamespace(embedding=[0.1])]),
+        ),
+    ]
+
+    assert helper.generate_embeddings([1, 2]) == [0.1]
+    assert helper.openai_client.with_options.call_args_list == [
+        mocker.call(max_retries=0, timeout=3.0),
+        mocker.call(max_retries=0, timeout=1.0),
+    ]
+    assert helper.openai_client.embeddings.with_raw_response.create.call_args.kwargs[
+        "input"
+    ] == [[1, 2]]
+
+
+def test_embedding_diagnostics_ignore_unsafe_headers():
+    from src.utilities.helpers.llm_helper import _rate_limit_metadata
+
+    assert _rate_limit_metadata(
+        {
+            "x-request-id": "secret?sig=private",
+            "x-ratelimit-remaining-tokens": "nan",
+            "x-ratelimit-limit-requests": "60",
+            "authorization": "secret",
+        }
+    ) == {"x_ratelimit_limit_requests": 60.0}
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS", "nan"),
+        ("AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS", "-1"),
+        ("AZURE_OPENAI_EMBEDDING_RETRY_MAX_ATTEMPTS", "0"),
+        ("AZURE_OPENAI_EMBEDDING_RETRY_BUDGET_SECONDS", "inf"),
+        ("AZURE_OPENAI_EMBEDDING_REQUEST_TIMEOUT_SECONDS", "301"),
+    ],
+)
+def test_embedding_settings_reject_invalid_values(name, value, monkeypatch):
+    from src.utilities.helpers.env_helper import EnvHelper
+
+    monkeypatch.setenv("DATABASE_TYPE", "CosmosDB")
+    monkeypatch.setenv(name, value)
+    EnvHelper.clear_instance()
+    try:
+        with pytest.raises(ValueError, match=name):
+            EnvHelper()
+    finally:
+        EnvHelper.clear_instance()
+
+
+def test_push_embedding_failure_does_not_upload_or_mark_complete(mocker):
+    from src.utilities.common.source_document import SourceDocument
+    from src.utilities.document_loading.strategies import LoadingStrategy
+    from src.utilities.helpers.embedders.push_embedder import PushEmbedder
+
+    blob_url = "https://example.blob.core.windows.net/documents/example.pdf"
+    documents = [
+        SourceDocument.from_metadata(
+            content=f"chunk {index}", metadata={}, document_url=blob_url, idx=index
+        )
+        for index in range(2)
+    ]
+    embedder = PushEmbedder.__new__(PushEmbedder)
+    embedder.env_helper = SimpleNamespace(
+        AZURE_SEARCH_DOC_UPLOAD_BATCH_SIZE=100,
+        AZURE_SEARCH_FIELDS_ID="id",
+        AZURE_SEARCH_SOURCE_COLUMN="source",
+        AZURE_SEARCH_TITLE_COLUMN="title",
+        AZURE_SEARCH_CHUNK_COLUMN="chunk",
+        AZURE_SEARCH_OFFSET_COLUMN="offset",
+        AZURE_SEARCH_CONTENT_COLUMN="content",
+        AZURE_SEARCH_CONTENT_VECTOR_COLUMN="content_vector",
+        AZURE_SEARCH_FIELDS_METADATA="metadata",
+    )
+    embedder.document_loading = mocker.Mock()
+    embedder.document_loading.load.return_value = documents
+    embedder.document_chunking = mocker.Mock()
+    embedder.document_chunking.chunk.return_value = documents
+    embedder.llm_helper = mocker.Mock()
+    embedder.llm_helper.generate_embeddings.side_effect = [[0.1], RuntimeError("429")]
+    embedder.azure_search_helper = mocker.Mock()
+    embedder.blob_client = mocker.Mock()
+    embedder.embedding_configs = {
+        "pdf": SimpleNamespace(
+            use_advanced_image_processing=False,
+            loading=SimpleNamespace(loading_strategy=LoadingStrategy.CONTRACT),
+            chunking=object(),
+        )
+    }
+
+    with pytest.raises(RuntimeError, match="429"):
+        embedder.embed_file(f"{blob_url}?sas", "example.pdf")
+
+    assert embedder.llm_helper.generate_embeddings.call_count == 2
+    embedder.azure_search_helper.get_search_client.assert_not_called()
+    embedder.azure_search_helper.get_contract_search_client.assert_not_called()
+    embedder.blob_client.upsert_blob_metadata.assert_not_called()
+
+
+def test_embedding_retry_uses_real_sdk_transport(mocker, caplog):
+    import httpx
+    from openai import AzureOpenAI
+    from src.utilities.helpers import llm_helper
+
+    clock = SimpleNamespace(now=0.0, delays=[])
+
+    def sleep(delay):
+        clock.delays.append(delay)
+        clock.now += delay
+
+    mocker.patch.object(
+        llm_helper, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    )
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(
+                429,
+                headers={"retry-after-ms": "61000", "x-request-id": "request-1"},
+                json={"error": {"message": "secret payload"}},
+            )
+        return httpx.Response(
+            200,
+            headers={"x-ratelimit-remaining-tokens": "42"},
+            json={
+                "data": [{"embedding": [0.1, 0.2], "index": 0, "object": "embedding"}],
+                "model": "text-embedding-3-small",
+                "object": "list",
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            },
+        )
+
+    helper = llm_helper.LLMHelper.__new__(llm_helper.LLMHelper)
+    helper.env_helper = SimpleNamespace(AZURE_SEARCH_DIMENSIONS="1536")
+    helper.embedding_model = "text-embedding-3-small"
+    helper.openai_client = AzureOpenAI(
+        azure_endpoint="https://example.test",
+        api_key="test-key",
+        api_version="2024-02-01",
+        http_client=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    caplog.set_level(logging.DEBUG, logger=llm_helper.__name__)
+
+    assert helper.generate_embeddings("sensitive document") == [0.1, 0.2]
+    assert len(requests) == 2
+    assert clock.delays == [61.0]
+    assert "secret payload" not in caplog.text
+    assert "sensitive document" not in caplog.text
+    assert any(
+        getattr(record, "embedding_request_id", None) == "request-1"
+        for record in caplog.records
+    )
+    assert any(
+        getattr(record, "x_ratelimit_remaining_tokens", None) == 42
+        for record in caplog.records
+    )
+
+
 @pytest.mark.parametrize(
     "module_name",
     ["src.utilities.common.source_document", "utilities.common.source_document"],
@@ -1267,6 +1625,7 @@ def test_delete_event_accepts_configured_blob_url(name, mocker):
     env = SimpleNamespace(
         AZURE_STORAGE_ACCOUNT_ENDPOINT="https://example.blob.core.windows.net/",
         AZURE_BLOB_CONTAINER_NAME="documents",
+        AZURE_SEARCH_INDEX="documents",
         AZURE_SEARCH_CONTRACT_INDEX="contracts",
     )
     mocker.patch.object(batch_push_results, "EnvHelper", return_value=env)
@@ -1275,18 +1634,21 @@ def test_delete_event_accepts_configured_blob_url(name, mocker):
 
     batch_push_results._process_document_deleted_event({"data": {"url": blob_url}})
 
-    get_handler.assert_called_once_with(
-        env, create_if_missing=False, index_name="contracts"
-    )
-    get_handler.return_value.delete_from_index.assert_called_once_with(blob_url)
+    assert get_handler.call_args_list == [
+        mocker.call(env, create_if_missing=False, index_name="documents"),
+        mocker.call(env, create_if_missing=False, index_name="contracts"),
+    ]
+    assert get_handler.return_value.delete_from_index.call_count == 2
+    get_handler.return_value.delete_from_index.assert_called_with(blob_url)
 
 
-def test_delete_event_targets_existing_contract_index(mocker):
+def test_delete_event_targets_general_and_contract_indexes(mocker):
     from src.functions import batch_push_results
 
     env = SimpleNamespace(
         AZURE_STORAGE_ACCOUNT_ENDPOINT="https://example.blob.core.windows.net/",
         AZURE_BLOB_CONTAINER_NAME="documents",
+        AZURE_SEARCH_INDEX="documents",
         AZURE_SEARCH_CONTRACT_INDEX="contracts",
     )
     mocker.patch.object(batch_push_results, "EnvHelper", return_value=env)
@@ -1295,10 +1657,84 @@ def test_delete_event_targets_existing_contract_index(mocker):
 
     batch_push_results._process_document_deleted_event({"data": {"url": blob_url}})
 
+    assert handler.call_args_list == [
+        mocker.call(env, create_if_missing=False, index_name="documents"),
+        mocker.call(env, create_if_missing=False, index_name="contracts"),
+    ]
+    assert handler.return_value.delete_from_index.call_args_list == [
+        mocker.call(blob_url),
+        mocker.call(blob_url),
+    ]
+
+
+def test_delete_event_deduplicates_index_names(mocker):
+    from src.functions import batch_push_results
+
+    env = SimpleNamespace(
+        AZURE_STORAGE_ACCOUNT_ENDPOINT="https://example.blob.core.windows.net/",
+        AZURE_BLOB_CONTAINER_NAME="documents",
+        AZURE_SEARCH_INDEX="documents",
+        AZURE_SEARCH_CONTRACT_INDEX="documents",
+    )
+    mocker.patch.object(batch_push_results, "EnvHelper", return_value=env)
+    handler = mocker.patch.object(batch_push_results, "AzureSearchHandler")
+    blob_url = "https://example.blob.core.windows.net/documents/example.pdf"
+
+    batch_push_results._process_document_deleted_event({"data": {"url": blob_url}})
+
     handler.assert_called_once_with(
-        env, create_if_missing=False, index_name="contracts"
+        env, create_if_missing=False, index_name="documents"
     )
     handler.return_value.delete_from_index.assert_called_once_with(blob_url)
+
+
+def test_layout_pdf_loads_layout_and_uses_general_index(mocker):
+    from src.utilities.document_loading import layout
+    from src.utilities.document_loading.strategies import LoadingStrategy
+    from src.utilities.helpers.embedders.push_embedder import PushEmbedder
+
+    blob_url = "https://example.blob.core.windows.net/documents/example.pdf"
+    recognizer = mocker.patch.object(layout, "AzureFormRecognizerClient").return_value
+    recognizer.begin_analyze_document_from_url.return_value = [
+        {"page_text": "example text", "offset": 0, "page_number": 0}
+    ]
+    documents = layout.LayoutDocumentLoading().load(blob_url)
+    recognizer.begin_analyze_document_from_url.assert_called_once_with(
+        blob_url, use_layout=True
+    )
+
+    embedder = PushEmbedder.__new__(PushEmbedder)
+    embedder.env_helper = SimpleNamespace(
+        AZURE_SEARCH_DOC_UPLOAD_BATCH_SIZE=100,
+        AZURE_SEARCH_FIELDS_ID="id",
+        AZURE_SEARCH_SOURCE_COLUMN="source",
+        AZURE_SEARCH_TITLE_COLUMN="title",
+        AZURE_SEARCH_CHUNK_COLUMN="chunk",
+        AZURE_SEARCH_OFFSET_COLUMN="offset",
+        AZURE_SEARCH_CONTENT_COLUMN="content",
+        AZURE_SEARCH_CONTENT_VECTOR_COLUMN="content_vector",
+        AZURE_SEARCH_FIELDS_METADATA="metadata",
+    )
+    embedder.document_loading = mocker.Mock()
+    embedder.document_loading.load.return_value = documents
+    embedder.document_chunking = mocker.Mock()
+    embedder.document_chunking.chunk.return_value = documents
+    embedder.llm_helper = mocker.Mock()
+    embedder.llm_helper.generate_embeddings.return_value = [0.1]
+    embedder.azure_search_helper = mocker.Mock()
+    client = embedder.azure_search_helper.get_search_client.return_value
+    client.upload_documents.return_value = [SimpleNamespace(succeeded=True)]
+    config = SimpleNamespace(
+        use_advanced_image_processing=False,
+        loading=SimpleNamespace(loading_strategy=LoadingStrategy.LAYOUT),
+        chunking=object(),
+    )
+
+    embedder._PushEmbedder__embed(blob_url, "pdf", config)
+
+    embedder.azure_search_helper.get_search_client.assert_called_once_with()
+    embedder.azure_search_helper.get_contract_search_client.assert_not_called()
+    assert client.upload_documents.call_count == 1
 
 
 @pytest.mark.parametrize("package", ["src.utilities", "utilities"])
@@ -1403,20 +1839,33 @@ def test_delete_event_uses_existing_index_in_functions_package(mocker):
         {"data": {"url": "https://example.blob.core.windows.net/documents/a.pdf"}}
     )
 
-    helper.search_index_client.get_index.assert_called_once_with("contracts")
-    helper.get_existing_search_client.assert_called_once_with("contracts")
+    assert helper.search_index_client.get_index.call_args_list == [
+        mocker.call("documents"),
+        mocker.call("contracts"),
+    ]
+    assert helper.get_existing_search_client.call_args_list == [
+        mocker.call("documents"),
+        mocker.call("contracts"),
+    ]
     helper.get_search_client.assert_not_called()
     helper.get_existing_search_client.return_value.search.assert_not_called()
 
 
-def test_delete_event_removes_matching_contract_chunks(mocker):
+@pytest.mark.parametrize("populated_index", ["documents", "contracts"])
+def test_delete_event_removes_matching_index_chunks(populated_index, mocker):
     from src.functions import batch_push_results
     from utilities.search import azure_search_handler
 
     helper = mocker.patch.object(azure_search_handler, "AzureSearchHelper").return_value
     mocker.patch.object(azure_search_handler, "LLMHelper")
     mocker.patch.object(azure_search_handler, "AzureComputerVisionClient")
-    client = helper.get_existing_search_client.return_value
+    clients = {"documents": mocker.Mock(), "contracts": mocker.Mock()}
+    helper.get_existing_search_client.side_effect = clients.__getitem__
+    client = clients[populated_index]
+    general_results = mocker.MagicMock()
+    general_results.get_count.return_value = 0
+    for candidate in clients.values():
+        candidate.search.return_value = general_results
     results = mocker.MagicMock()
     results.get_count.return_value = 2
     results.__iter__.return_value = iter(
@@ -1441,22 +1890,37 @@ def test_delete_event_removes_matching_contract_chunks(mocker):
 
     batch_push_results._process_document_deleted_event({"data": {"url": blob_url}})
 
-    helper.get_existing_search_client.assert_called_once_with("contracts")
-    helper.search_index_client.get_index.assert_called_once_with("contracts")
+    assert helper.get_existing_search_client.call_args_list == [
+        mocker.call("documents"),
+        mocker.call("contracts"),
+    ]
+    assert helper.search_index_client.get_index.call_args_list == [
+        mocker.call("documents"),
+        mocker.call("contracts"),
+    ]
     assert client.search.call_args.kwargs["filter"] == (
         f"source eq '{blob_url}_SAS_TOKEN_PLACEHOLDER_'"
     )
     client.delete_documents.assert_called_once_with([{"id": "first"}, {"id": "second"}])
+    other_index = "contracts" if populated_index == "documents" else "documents"
+    clients[other_index].delete_documents.assert_not_called()
 
 
-def test_delete_event_propagates_contract_delete_failure(mocker):
+@pytest.mark.parametrize("failed_index", ["documents", "contracts"])
+def test_delete_event_propagates_index_delete_failure(failed_index, mocker):
     from src.functions import batch_push_results
     from utilities.search import azure_search_handler
 
     helper = mocker.patch.object(azure_search_handler, "AzureSearchHelper").return_value
     mocker.patch.object(azure_search_handler, "LLMHelper")
     mocker.patch.object(azure_search_handler, "AzureComputerVisionClient")
-    client = helper.get_existing_search_client.return_value
+    clients = {"documents": mocker.Mock(), "contracts": mocker.Mock()}
+    helper.get_existing_search_client.side_effect = clients.__getitem__
+    client = clients[failed_index]
+    empty_results = mocker.MagicMock()
+    empty_results.get_count.return_value = 0
+    for candidate in clients.values():
+        candidate.search.return_value = empty_results
     results = mocker.MagicMock()
     results.get_count.return_value = 1
     results.__iter__.return_value = iter([{"id": "first", "title": "example.pdf"}])

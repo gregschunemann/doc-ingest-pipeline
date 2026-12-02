@@ -50,13 +50,13 @@ The service supports two embedding modes (selected by the `AZURE_SEARCH_USE_INTE
 3. **Enqueue** — The Event Grid subscription delivers the event to the `doc-processing` Storage Queue. Messages that fail repeatedly land in the `doc-processing-poison` queue.
 4. **Trigger** — The `doc-processing` queue trigger fires `batch_push_results`, which inspects `eventType`:
    - `BlobCreated` → process/create flow.
-  - `BlobDeleted` → remove matching chunks from the contract index.
+  - `BlobDeleted` → remove matching chunks from the general and contract indexes.
   Wait for processing to finish before deleting or recreating a blob with the same name. Delayed or duplicate events and in-flight writes are not generation-fenced, so this is not a concurrency guarantee. Deletion events whose blob URL contains percent-encoded paths fail closed and require manual reconciliation of the matching index chunks.
 5. **Parse** — `EmbedderFactory` returns a `PushEmbedder`, whose `embed_file()` calls the document-loading layer. The configured loading strategy (`layout`, `read`, or `contract`) invokes **Azure AI Document Intelligence** to extract page text, structure, and (for contracts) entities.
 6. **Chunk** — Extracted pages are split into overlapping chunks by the document-chunking layer.
 7. **Embed** — Each chunk is embedded through the Azure OpenAI API on the
    **Microsoft Foundry account** (`text-embedding-3-small`, 1536 dims).
-8. **Index** — Chunks + vectors are uploaded to **Azure AI Search**. Contract documents are routed to the separate contract index (`AZURE_SEARCH_CONTRACT_INDEX`).
+8. **Index** — Chunks + vectors are uploaded to **Azure AI Search**. Layout documents go to the general index (`AZURE_SEARCH_INDEX`); contract-mode documents go to the separate contract index (`AZURE_SEARCH_CONTRACT_INDEX`).
 9. **Mark** — The source blob is stamped with `embeddings_added=true` metadata as an idempotency marker.
 
 ### 2. Batch (re)processing — HTTP
@@ -76,6 +76,35 @@ The service supports two embedding modes (selected by the `AZURE_SEARCH_USE_INTE
 | --- | --- | --- | --- |
 | **Push** (default) | `AZURE_SEARCH_USE_INTEGRATED_VECTORIZATION=false` | The Function App (`PushEmbedder` → Microsoft Foundry) | Full control over parsing/chunking/embedding in code. |
 | **Integrated Vectorization** | `AZURE_SEARCH_USE_INTEGRATED_VECTORIZATION=true` | The AI Search indexer/skillset | The `combine_pages_and_chunknos` HTTP function is invoked by an AI Search **WebApiSkill** to zip page text with chunk numbers. |
+
+### Push Embedding Rate Limits
+
+Push embedding requests use one bounded retry policy. On a transient error it
+honors `retry-after-ms` or `retry-after`; otherwise it uses exponential backoff
+with jitter. A server-requested delay longer than the remaining retry budget is
+not shortened: the request fails and the queue host handles the failure.
+
+| Application setting | Default | Allowed range |
+| --- | --- | --- |
+| `AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS` | `1` | 0-60 seconds |
+| `AZURE_OPENAI_EMBEDDING_RETRY_MAX_ATTEMPTS` | `6` | 1-10 total attempts |
+| `AZURE_OPENAI_EMBEDDING_RETRY_BUDGET_SECONDS` | `180` | 1-3600 seconds |
+| `AZURE_OPENAI_EMBEDDING_REQUEST_TIMEOUT_SECONDS` | `30` | 1-300 seconds per request |
+
+Pacing is per helper instance, not a deployment-wide limiter. Tune it using the
+deployment's effective request and token limits, other consumers, and rate-limit
+headers. Inspect Application Insights for retry status and wait times; success
+header diagnostics are logged at debug level. Do not include document contents
+or credentials in diagnostics.
+
+An exhausted embedding failure is retried by the queue host from the beginning
+of the document and can eventually reach `doc-processing-poison`; the host's
+queue retry policy is separate and may retry before a long server-requested
+delay. Inspect the poison message and underlying error before manually
+re-enqueueing it. Existing Search uploads are not atomic and the pipeline does
+not checkpoint completed embeddings. Pacing increases processing time, so
+documents must fit within the Function execution timeout. HTTP URL ingestion
+also has a separate response-time limit.
 
 ## Solution Components
 
@@ -131,6 +160,8 @@ The pipeline supports multiple Azure AI Document Intelligence models for differe
   - Addresses referenced in the contract
 
 Configure the model using the `DOCUMENT_LOADING_STRATEGY` environment variable (values: `layout`, `read`, `contract`).
+The deployment template defaults to `layout`. An active configuration loaded
+from Blob Storage can specify its own PDF loading strategy.
 
 ### Contract Processing
 
@@ -322,9 +353,9 @@ location explicitly; the parameter-file fallback is `swedencentral`.
 ### 4. Preview, provision, and deploy
 
 Review the preview before creating resources. The current defaults are Push
-mode, contract extraction, Basic AI Search, Standard LRS Storage, and S0
-cognitive services. Contract results go to `doc-ingest-contracts`, not the
-general `doc-ingest-index`.
+mode, layout extraction, Basic AI Search, Standard LRS Storage, and S0
+cognitive services. Layout results go to `doc-ingest-index`; existing contract
+results remain in `doc-ingest-contracts` until separately reconciled.
 
 ```powershell
 azd provision --preview --environment $Environment
@@ -397,7 +428,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Source metadata lookup failed.' }
 
 Success requires **both** `embeddings_added: "true"` and matching document chunks
 in AI Search. In Azure Portal, open the Search service's **Search explorer** and
-inspect `doc-ingest-contracts` for the test document. The application creates the
+inspect `doc-ingest-index` for the test document. The application creates the
 index during processing; an absent index before the first upload is not itself a
 provisioning failure.
 

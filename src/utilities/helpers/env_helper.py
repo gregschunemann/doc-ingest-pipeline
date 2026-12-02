@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import logging
 import threading
@@ -213,6 +214,47 @@ class EnvHelper:
             self.AZURE_OPENAI_EMBEDDING_MODEL = os.getenv(
                 "AZURE_OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"
             )
+
+        self.AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS = self.get_env_var_float(
+            "AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS", 1.0
+        )
+        self.AZURE_OPENAI_EMBEDDING_RETRY_MAX_ATTEMPTS = self.get_env_var_int(
+            "AZURE_OPENAI_EMBEDDING_RETRY_MAX_ATTEMPTS", 6
+        )
+        self.AZURE_OPENAI_EMBEDDING_RETRY_BUDGET_SECONDS = self.get_env_var_float(
+            "AZURE_OPENAI_EMBEDDING_RETRY_BUDGET_SECONDS", 180.0
+        )
+        self.AZURE_OPENAI_EMBEDDING_REQUEST_TIMEOUT_SECONDS = self.get_env_var_float(
+            "AZURE_OPENAI_EMBEDDING_REQUEST_TIMEOUT_SECONDS", 30.0
+        )
+        for name, value, minimum, maximum in (
+            (
+                "AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS",
+                self.AZURE_OPENAI_EMBEDDING_MIN_INTERVAL_SECONDS,
+                0,
+                60,
+            ),
+            (
+                "AZURE_OPENAI_EMBEDDING_RETRY_MAX_ATTEMPTS",
+                self.AZURE_OPENAI_EMBEDDING_RETRY_MAX_ATTEMPTS,
+                1,
+                10,
+            ),
+            (
+                "AZURE_OPENAI_EMBEDDING_RETRY_BUDGET_SECONDS",
+                self.AZURE_OPENAI_EMBEDDING_RETRY_BUDGET_SECONDS,
+                1,
+                3600,
+            ),
+            (
+                "AZURE_OPENAI_EMBEDDING_REQUEST_TIMEOUT_SECONDS",
+                self.AZURE_OPENAI_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
+                1,
+                300,
+            ),
+        ):
+            if not math.isfinite(value) or not minimum <= value <= maximum:
+                raise ValueError(f"{name} must be between {minimum} and {maximum}")
 
         self.SHOULD_STREAM = (
             True if self.AZURE_OPENAI_STREAM.lower() == "true" else False

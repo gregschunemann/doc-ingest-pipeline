@@ -96,9 +96,12 @@ def _process_document_deleted_event(message_body) -> None:
     ):
         raise ValueError("Invalid blob deletion event URL")
 
-    search_handler = AzureSearchHandler(
-        env_helper,
-        create_if_missing=False,
-        index_name=env_helper.AZURE_SEARCH_CONTRACT_INDEX,
-    )
-    search_handler.delete_from_index(blob_url)
+    for index_name in dict.fromkeys(
+        (env_helper.AZURE_SEARCH_INDEX, env_helper.AZURE_SEARCH_CONTRACT_INDEX)
+    ):
+        search_handler = AzureSearchHandler(
+            env_helper,
+            create_if_missing=False,
+            index_name=index_name,
+        )
+        search_handler.delete_from_index(blob_url)

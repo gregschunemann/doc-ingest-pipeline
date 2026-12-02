@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "12063510891940381564"
+      "templateHash": "7878740723285476349"
     }
   },
   "parameters": {
@@ -2318,7 +2318,7 @@
             "value": "doc-ingest-contracts"
           },
           "documentLoadingStrategy": {
-            "value": "contract"
+            "value": "layout"
           },
           "azureSearchUseIntegratedVectorization": {
             "value": "[parameters('useIntegratedVectorization')]"

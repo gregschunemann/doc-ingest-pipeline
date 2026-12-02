@@ -297,7 +297,7 @@ module functionApp 'modules/function/function-app.bicep' = {
     azureSearchService: search.outputs.endpoint
     azureSearchIndex: 'doc-ingest-index'
     azureSearchContractIndex: 'doc-ingest-contracts'
-    documentLoadingStrategy: 'contract'
+    documentLoadingStrategy: 'layout'
     azureSearchUseIntegratedVectorization: useIntegratedVectorization
     azureKeyVaultEndpoint: keyVault.outputs.uri
     pythonVersion: '3.11'
