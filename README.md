@@ -262,11 +262,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Python 3.11 is unavailable.' }
 
 ### 2. Prepare the Python environment and deployment files
 
-Use the Microsoft package feed proxy:
+Use the public Python Package Index (PyPI):
 
 ```powershell
 $env:PIP_CONFIG_FILE = 'NUL'
-$env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
+$env:PIP_INDEX_URL = 'https://pypi.org/simple'
 $env:PIP_EXTRA_INDEX_URL = ''
 
 if (-not (Test-Path .\.venv\Scripts\python.exe)) {
@@ -383,7 +383,93 @@ Before updating an existing environment, retain a known-working deployment
 package and a securely stored settings backup. Flex Consumption does not provide
 deployment slots for rollback.
 
-### 5. Verify deployment with one approved PDF
+### 5. Configure post-deployment RBAC
+
+The deployment provisions the runtime managed-identity assignments needed by the
+pipeline. The signed-in operator still needs data-plane access to configure
+Microsoft Foundry and Azure AI Search after deployment. Use the narrowest
+resource scopes below; do not grant subscription-level Owner or Contributor just
+to complete this setup. These assignments require `Owner` or `User Access
+Administrator` at the relevant scope.
+
+Resolve the deployed resource IDs and the signed-in user's object ID:
+
+```powershell
+$ResourceGroup = azd env get-value AZURE_RESOURCE_GROUP --environment $Environment
+$FoundryAccountId = azd env get-value AZURE_AI_FOUNDRY_ACCOUNT_ID --environment $Environment
+$FoundryProjectId = azd env get-value AZURE_AI_FOUNDRY_PROJECT_ID --environment $Environment
+$SearchServiceName = azd env get-value AZURE_SEARCH_SERVICE_NAME --environment $Environment
+$SearchServiceId = az resource show --resource-group $ResourceGroup `
+    --name $SearchServiceName --resource-type Microsoft.Search/searchServices `
+    --subscription $SubscriptionId --query id --output tsv
+$OperatorObjectId = az ad signed-in-user show --query id --output tsv
+if (-not $FoundryAccountId -or -not $FoundryProjectId -or -not $SearchServiceId -or -not $OperatorObjectId) {
+    throw 'Unable to resolve the deployed resource IDs or signed-in user object ID.'
+}
+```
+
+Grant the operator access to the Foundry account and project:
+
+```powershell
+# Use the Foundry account for model, connection, and inference configuration.
+az role assignment create --assignee-object-id $OperatorObjectId `
+    --assignee-principal-type User `
+    --role 'Foundry User' --scope $FoundryAccountId `
+    --subscription $SubscriptionId
+if ($LASTEXITCODE -ne 0) { throw 'Foundry account role assignment failed.' }
+
+# Use the project scope for project-level administration and configuration.
+az role assignment create --assignee-object-id $OperatorObjectId `
+    --assignee-principal-type User `
+    --role 'Foundry Project Manager' --scope $FoundryProjectId `
+    --subscription $SubscriptionId
+if ($LASTEXITCODE -ne 0) { throw 'Foundry project role assignment failed.' }
+```
+
+Grant the operator permission to create and manage Foundry IQ (Azure AI Search)
+knowledge sources and knowledge bases:
+
+```powershell
+az role assignment create --assignee-object-id $OperatorObjectId `
+    --assignee-principal-type User `
+    --role 'Search Service Contributor' --scope $SearchServiceId `
+    --subscription $SubscriptionId
+if ($LASTEXITCODE -ne 0) { throw 'AI Search configuration role assignment failed.' }
+```
+
+If a knowledge base uses a model through Microsoft Entra ID, also grant
+**Cognitive Services User** on the model-provider resource to the AI Search
+service's managed identity. For local testing with the operator's identity,
+grant the same role to the operator instead. The model-provider resource must be
+the Foundry account (or Azure OpenAI resource) hosting the deployment, not the
+Search service or Foundry project:
+
+```powershell
+$SearchPrincipalId = az resource show --ids $SearchServiceId `
+    --query identity.principalId --output tsv
+if (-not $SearchPrincipalId) {
+    throw 'The AI Search service does not have a managed identity.'
+}
+
+az role assignment create --assignee-object-id $SearchPrincipalId `
+    --assignee-principal-type ServicePrincipal `
+    --role 'Cognitive Services User' --scope $FoundryAccountId `
+    --subscription $SubscriptionId
+if ($LASTEXITCODE -ne 0) { throw 'Search model-access role assignment failed.' }
+```
+
+Allow several minutes for RBAC propagation, then create or configure the
+knowledge source and knowledge base. The runtime assignments created by the
+template (including the Function App's Search roles and the Foundry account
+identity's Search roles) are separate from these operator assignments and
+should not be replaced with API keys.
+
+See Microsoft's guidance for [Foundry RBAC](https://learn.microsoft.com/azure/foundry/concepts/rbac-foundry),
+[search index knowledge sources](https://learn.microsoft.com/en-us/azure/search/agentic-knowledge-source-how-to-search-index),
+and [knowledge bases](https://learn.microsoft.com/en-us/azure/search/agentic-retrieval-how-to-create-knowledge-base)
+for role names and authentication details.
+
+### 6. Verify deployment with one approved PDF
 
 Load resource names from deployment outputs, not from examples in another
 environment:
